@@ -54,12 +54,13 @@ The selection block uses Claude Code's editor-selection structure: a 1-based inc
 
 ## Web UI
 
-In Web profiles the bundle also ships a browser half. It renders a compact full-width strip above the composer (`conversation.input.dock`) showing the live IDE state for the current session's workspace:
+In Web profiles the bundle also ships a browser half. It renders a compact chip in the composer tool row on the left (`conversation.input.left`) showing the live IDE state for the current session's workspace:
 
-- the selected file and its 1-based inclusive line range, e.g. `Main.java:15–19`;
-- the opened files — the first three file names plus a `+N` count, with the complete list in the tooltip.
+- when text is selected: the selected file and its 1-based inclusive line range, e.g. `Main.java:15–19`, plus the number of opened files (for example `4 files`);
+- otherwise: the first opened file and a `+N` count for additional opened files;
+- the complete opened-file list and full paths are available in the tooltip.
 
-The strip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace or the IDE has reported nothing. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
+The chip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace or the IDE has reported nothing. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
 
 ## Requirements
 
@@ -105,6 +106,6 @@ The implementation is split into focused modules under `src/`:
 - `src/protocol.ts` — MCP tool-result parsing.
 - `src/bridge.ts` — connection lifecycle + snapshot maintenance (`IdeBridge`).
 - `src/format.ts` — snapshot rendering behind a `SelectionRenderStrategy`.
-- `src/client.js` — Web client half registered into `conversation.input.dock`; copied verbatim to `client.js` by the build.
+- `src/client.js` — Web client half registered into `conversation.input.left`; copied verbatim to `client.js` by the build.
 - `tests/ide-context.spec.ts` — unit tests for lock discovery, rendering and the DSH 0.4 pre-step integration.
 - `tests/client.spec.ts` — checks the browser module registers its slot entry and locale dictionaries.

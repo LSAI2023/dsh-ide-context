@@ -1,8 +1,8 @@
 /**
  * Browser half of `@deepseek-ai/dsh-ide-context`.
  *
- * Shows the live IDE opened files and selected line range in the full-width
- * row above the composer (`conversation.input.dock`). The Host half exposes the
+ * Shows the live IDE selected line range or opened file as a compact chip in
+ * the composer tool row (`conversation.input.left`). The Host half exposes the
  * owner-only snapshot at `SNAPSHOT_ROUTE`; this module polls it through the
  * same trusted `/api` channel the Web client already uses.
  *
@@ -18,7 +18,6 @@ window.__ModuleLoader__.load({
     const NS = 'ideContext'
     const SNAPSHOT_ROUTE = 'api/ide-context/snapshot'
     const POLL_INTERVAL_MS = 1000
-    const MAX_VISIBLE_FILES = 3
 
     const dictionaries = {
       en: {
@@ -28,6 +27,7 @@ window.__ModuleLoader__.load({
         selectionLine: 'Selected line {line} in {file}',
         selectionRange: 'Selected lines {start}–{end} in {file}',
         more: '+{count}',
+        fileCount: '{count} files',
       },
       zh: {
         aria: 'IDE 上下文',
@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
         selectionLine: '在 {file} 中选中第 {line} 行',
         selectionRange: '在 {file} 中选中第 {start}–{end} 行',
         more: '+{count}',
+        fileCount: '{count} 个文件',
       },
       ja: {
         aria: 'IDE コンテキスト',
@@ -44,6 +45,7 @@ window.__ModuleLoader__.load({
         selectionLine: '{file} の {line} 行目を選択中',
         selectionRange: '{file} の {start}–{end} 行目を選択中',
         more: '+{count}',
+        fileCount: '{count} ファイル',
       },
       es: {
         aria: 'Contexto del IDE',
@@ -52,6 +54,7 @@ window.__ModuleLoader__.load({
         selectionLine: 'Línea {line} seleccionada en {file}',
         selectionRange: 'Líneas {start}–{end} seleccionadas en {file}',
         more: '+{count}',
+        fileCount: '{count} archivos',
       },
       fr: {
         aria: 'Contexte de l’IDE',
@@ -60,6 +63,7 @@ window.__ModuleLoader__.load({
         selectionLine: 'Ligne {line} sélectionnée dans {file}',
         selectionRange: 'Lignes {start}–{end} sélectionnées dans {file}',
         more: '+{count}',
+        fileCount: '{count} fichiers',
       },
       de: {
         aria: 'IDE-Kontext',
@@ -68,6 +72,7 @@ window.__ModuleLoader__.load({
         selectionLine: 'Zeile {line} in {file} ausgewählt',
         selectionRange: 'Zeilen {start}–{end} in {file} ausgewählt',
         more: '+{count}',
+        fileCount: '{count} Dateien',
       },
       ru: {
         aria: 'Контекст IDE',
@@ -76,6 +81,7 @@ window.__ModuleLoader__.load({
         selectionLine: 'Выбрана строка {line} в {file}',
         selectionRange: 'Выбраны строки {start}–{end} в {file}',
         more: '+{count}',
+        fileCount: '{count} файлов',
       },
       pt: {
         aria: 'Contexto da IDE',
@@ -84,35 +90,29 @@ window.__ModuleLoader__.load({
         selectionLine: 'Linha {line} selecionada em {file}',
         selectionRange: 'Linhas {start}–{end} selecionadas em {file}',
         more: '+{count}',
+        fileCount: '{count} arquivos',
       },
     }
 
     const selectCwd = snapshot => snapshot.cwd
 
-    const dockStyle = {
+    const chipStyle = {
       boxSizing: 'border-box',
-      width: 'calc(100% - var(--dsh-composer-side-clearance, 0px) - var(--dsh-composer-side-clearance, 0px) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px))',
-      maxWidth: 'calc(var(--dsh-composer-card-max-width, 100%) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px) - var(--dsh-composer-dock-inset, 0px))',
-      margin: '0 auto',
-    }
-
-    const barStyle = {
-      boxSizing: 'border-box',
-      display: 'flex',
+      display: 'inline-flex',
       alignItems: 'center',
-      gap: '8px',
-      width: '100%',
-      height: '36px',
-      margin: '0 auto',
-      padding: '4px 12px',
+      gap: '4px',
+      flex: 'none',
+      maxWidth: '300px',
+      height: '24px',
+      padding: '0 6px',
       borderRadius: 'var(--dsw-radius-md, 6px)',
-      background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1))',
-      boxShadow: 'var(--dsw-elevation-panel, none)',
-      backdropFilter: 'var(--dsw-menu-backdrop-filter, none)',
-      color: 'var(--dsw-alias-label-primary)',
-      fontSize: '13px',
-      lineHeight: '20px',
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-2, transparent)',
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: '12px',
+      lineHeight: '18px',
       overflow: 'hidden',
+      whiteSpace: 'nowrap',
     }
 
     function baseName(path) {
@@ -163,77 +163,65 @@ window.__ModuleLoader__.load({
       const selection = normalizeSelection(snapshot.selection)
       if (files.length === 0 && selection === undefined) return null
 
-      const ideTitle = typeof snapshot.ideName === 'string' && snapshot.ideName.length > 0 ? snapshot.ideName : 'IDE'
+      const ideName = typeof snapshot.ideName === 'string' && snapshot.ideName.length > 0 ? snapshot.ideName : undefined
+      const titleParts = []
+      if (ideName !== undefined) titleParts.push(ideName)
+      let primary
+      let countLabel
+
+      if (selection !== undefined) {
+        primary = lineLabel(selection)
+        titleParts.push(selection.startLine === selection.endLine
+          ? t('selectionLine', { file: selection.filePath, line: selection.startLine })
+          : t('selectionRange', { file: selection.filePath, start: selection.startLine, end: selection.endLine }))
+        if (files.length > 0) countLabel = t('fileCount', { count: files.length })
+      } else {
+        const first = baseName(files[0])
+        const rest = files.length - 1
+        primary = `${t('opened')} ${first}${rest > 0 ? ` ${t('more', { count: rest })}` : ''}`
+      }
+
+      if (files.length > 0) titleParts.push(t('openedTitle', { files: files.join('\n') }))
+      const title = titleParts.join('\n')
+
       const children = [
         h(CodeIcon, { key: 'icon' }),
         h('span', {
-          key: 'ide',
-          title: ideTitle,
+          key: 'primary',
+          'data-ide-context-primary': true,
           style: {
-            flex: 'none',
-            fontSize: '12px',
-            fontWeight: 600,
-            letterSpacing: '0.02em',
-            color: 'var(--dsw-alias-label-secondary)',
-          },
-        }, 'IDE'),
-      ]
-
-      if (selection !== undefined) {
-        const title = selection.startLine === selection.endLine
-          ? t('selectionLine', { file: selection.filePath, line: selection.startLine })
-          : t('selectionRange', { file: selection.filePath, start: selection.startLine, end: selection.endLine })
-        children.push(h('span', {
-          key: 'selection',
-          title,
-          'data-ide-context-selection': true,
-          style: {
-            flex: '0 1 auto',
             minWidth: 0,
-            maxWidth: files.length > 0 ? '55%' : '100%',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
-            fontWeight: 500,
+            color: 'var(--dsw-alias-label-primary)',
           },
-        }, lineLabel(selection)))
-      }
+        }, primary),
+      ]
 
-      if (selection !== undefined && files.length > 0) {
+      if (countLabel !== undefined) {
         children.push(h('span', {
           key: 'separator',
           'aria-hidden': true,
           style: { flex: 'none', color: 'var(--dsw-alias-label-tertiary)' },
         }, '·'))
+        children.push(h('span', {
+          key: 'count',
+          'data-ide-context-count': true,
+          style: { flex: 'none', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)' },
+        }, countLabel))
       }
 
-      if (files.length > 0) {
-        const shown = files.slice(0, MAX_VISIBLE_FILES).map(baseName).join(', ')
-        const rest = files.length - MAX_VISIBLE_FILES
-        const names = rest > 0 ? `${shown} ${t('more', { count: rest })}` : shown
-        children.push(h('span', {
-          key: 'opened-label',
-          style: { flex: 'none', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' },
-        }, t('opened')))
-        children.push(h('span', {
-          key: 'opened-files',
-          title: t('openedTitle', { files: files.join('\n') }),
-          'data-ide-context-files': true,
-          style: {
-            flex: '1 1 auto',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          },
-        }, names))
-      }
-
-      return h('div', { style: dockStyle, 'data-ide-context-dock': true },
-        h('div', { role: 'group', 'aria-label': t('aria'), style: barStyle }, ...children))
+      return h('span', {
+        role: 'group',
+        'aria-label': t('aria'),
+        title,
+        'data-ide-context-chip': true,
+        style: chipStyle,
+      }, ...children)
     }
 
-    function IdeContextDock({ useSession, t }) {
+    function IdeContextChip({ useSession, t }) {
       const cwd = useSession(selectCwd)
       const [snapshot, setSnapshot] = React.useState(null)
 
@@ -284,12 +272,12 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, dictionaries), 'ide-context: dictionaries')
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock',
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
           id: 'ide-context',
-          order: 30,
+          order: 10,
           locale: NS,
-        }, IdeContextDock))
+        }, IdeContextChip))
       },
     }
   },

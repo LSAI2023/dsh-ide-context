@@ -7,7 +7,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 var name = "ide-context";
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var SOURCE_KIND = `plugin:${name}`;
 var SNAPSHOT_ROUTE = "/api/ide-context/snapshot";
 var inject = ["agents"];

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 export const name = 'ide-context'
 
 /** Plugin version reported to the IDE bridge; keep in sync with package.json. */
-export const VERSION = '0.3.0'
+export const VERSION = '0.3.1'
 
 /**
  * Durable message source kind for this plugin's readings. Matches the kind

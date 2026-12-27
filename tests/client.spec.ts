@@ -67,12 +67,13 @@ describe('Web client module', () => {
       expect(localeCall?.dicts[locale]).toBeDefined()
     }
     expect(localeCall?.dicts.zh?.selectionRange).toContain('{file}')
+    expect(localeCall?.dicts.zh?.fileCount).toContain('{count}')
 
     expect(slotCalls).toHaveLength(1)
     expect(slotCalls[0]!.options).toEqual({
-      name: 'conversation.input.dock',
+      name: 'conversation.input.left',
       id: 'ide-context',
-      order: 30,
+      order: 10,
       locale: 'ideContext',
     })
     expect(typeof slotCalls[0]!.component).toBe('function')

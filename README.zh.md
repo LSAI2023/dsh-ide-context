@@ -54,12 +54,13 @@ This may or may not be related to the current task.
 
 ## Web 界面
 
-在 Web profile 中，bundle 还包含浏览器端模块。它会在输入框上方整行（`conversation.input.dock`）渲染一条紧凑状态条，实时显示当前会话工作区对应的 IDE 状态：
+在 Web profile 中，bundle 还包含浏览器端模块。它会在输入框工具栏左侧（`conversation.input.left`）渲染一个紧凑状态 chip，实时显示当前会话工作区对应的 IDE 状态：
 
-- 选中文件及其 1-based 闭区间行号，例如 `Main.java:15–19`；
-- 打开的文件——最多显示前三个文件名与 `+N` 计数，悬停可查看完整列表。
+- 有选区时：显示选中文件与 1-based 闭区间行号（例如 `Main.java:15–19`），并显示打开文件的数量（例如 `4 个文件`）；
+- 没有选区时：显示第一个打开的文件，以及其余文件的 `+N` 计数；
+- 悬停可查看完整的打开文件列表与完整路径。
 
-状态条每秒轮询一次仅限 owner 访问的 Host 路由（`/api/ide-context/snapshot`）；会话没有工作区或 IDE 尚未上报数据时自动隐藏。发送到浏览器的 UI 数据只包含文件路径与行号，**不包含选中文本**；选中文本仍只通过每轮的上下文注入进入模型。TUI、headless 等其他 profile 仍只使用 Host 侧的上下文注入。
+该 chip 每秒轮询一次仅限 owner 访问的 Host 路由（`/api/ide-context/snapshot`）；会话没有工作区或 IDE 尚未上报数据时自动隐藏。发送到浏览器的 UI 数据只包含文件路径与行号，**不包含选中文本**；选中文本仍只通过每轮的上下文注入进入模型。TUI、headless 等其他 profile 仍只使用 Host 侧的上下文注入。
 
 ## 依赖要求
 
@@ -105,6 +106,6 @@ npm test               # 构建、单元测试，以及针对本地假 IDE 桥�
 - `src/protocol.ts` —— MCP 工具结果解析。
 - `src/bridge.ts` —— 连接生命周期 + 快照维护（`IdeBridge`）。
 - `src/format.ts` —— 快照渲染，置于 `SelectionRenderStrategy` 之后。
-- `src/client.js` —— 注册到 `conversation.input.dock` 的 Web 客户端半边；构建时原样复制为 `client.js`。
+- `src/client.js` —— 注册到 `conversation.input.left` 的 Web 客户端半边；构建时原样复制为 `client.js`。
 - `tests/ide-context.spec.ts` —— 锁文件发现、渲染与 DSH 0.4 pre-step 集成的单元测试。
 - `tests/client.spec.ts` —— 检查浏览器模块注册了正确的槽位条目与语言词典。
