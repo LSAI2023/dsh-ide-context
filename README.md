@@ -54,6 +54,7 @@ The selection block uses Claude Code's editor-selection structure: a 1-based inc
 
 ## Requirements
 
+- DeepSeek Harness `0.4.0-rc.1` or newer within the `0.4.x` line (declared by `engines.dsh: ^0.4.0-rc.1`).
 - A running Claude Code IDE session that has written a valid `~/.claude/ide/<port>.lock` file.
 - The sandbox must permit reading `~/.claude/ide`; when it does not, the plugin logs a warning and injects nothing.
 
@@ -64,20 +65,23 @@ The selection block uses Claude Code's editor-selection structure: a 1-based inc
 - **IntelliJ selection is push-based** — a selection made before the plugin connected is not backfilled; VS Code additionally supports polling.
 - **Platforms** — native macOS and native Windows are supported (`~/.claude/ide` resolves to `C:\Users\<user>\.claude\ide` on Windows; drive letters compare case-insensitively). WSL (Linux host + Windows IDE) path/host conversion is not implemented yet.
 - The runtime peer dependency `@deepseek-ai/dsh-llm` and dependency `@deepseek-ai/schemastery` resolve from the DeepSeek Harness installation.
+- **Upgrading from 0.1.x** — readings are stored with the producer-owned source kind `plugin:ide-context`. DSH's v4 session migration assigns the same kind to the legacy `plugin` sources, so existing sessions keep their injection history and do not inject twice after the upgrade.
 
 ## Development
 
-This repository is self-contained: the TypeScript source lives in `src/` and builds to the published `index.js` (and `invariant.js`) with esbuild.
+This repository is self-contained: the TypeScript source lives in `src/` and builds to the published `index.js` with esbuild.
 
 ```sh
-npm install         # devDependencies (esbuild, typescript, @types/node)
-npm run build       # bundle src/index.ts and src/invariant.ts -> index.js / invariant.js
-npm test            # live MCP-over-WebSocket smoke test against a local fake IDE bridge
+npm install            # devDependencies (esbuild, typescript, @types/node, vitest, DSH 0.4.0-rc.1 type packages)
+npm run check:types    # type-check src/ against DSH 0.4.0-rc.1
+npm run build          # bundle src/index.ts -> index.js
+npm run check:build    # rebuild and fail if the committed index.js drifts from src/
+npm test               # build, unit tests, and the live smoke test against a local fake IDE bridge
 ```
 
 The build keeps `@deepseek-ai/*` and `node:*` external, so the runtime dependencies resolve from the DeepSeek Harness installation exactly as before.
 
-> `index.js` and `invariant.js` are committed build artifacts: the package is consumed directly from GitHub as compiled JS, so they must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if the artifacts drift). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
+> `index.js` is a committed build artifact: the package is consumed directly from GitHub as compiled JS, so it must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if the artifact drifts). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
 
 ## Source
 
@@ -92,5 +96,4 @@ The implementation is split into focused modules under `src/`:
 - `src/protocol.ts` — MCP tool-result parsing.
 - `src/bridge.ts` — connection lifecycle + snapshot maintenance (`IdeBridge`).
 - `src/format.ts` — snapshot rendering behind a `SelectionRenderStrategy`.
-- `src/invariant.ts` — the package-owned invariant companion (registered as `@deepseek-ai/dsh-ide-context/invariant`).
-- `tests/ide-context.spec.ts` — unit tests ported from the DeepSeek Harness repository's `packages/context/ide-context/`.
+- `tests/ide-context.spec.ts` — unit tests for lock discovery, rendering and the DSH 0.4 pre-step integration.

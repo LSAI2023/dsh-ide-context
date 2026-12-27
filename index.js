@@ -1,10 +1,14 @@
 // src/index.ts
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import {
+  createUserMessage
+} from "@deepseek-ai/dsh-llm";
 
 // src/constants.ts
 import { homedir } from "node:os";
 import { join } from "node:path";
 var name = "ide-context";
+var VERSION = "0.2.0";
+var SOURCE_KIND = `plugin:${name}`;
 var inject = ["agents"];
 var DEFAULT_LOCK_DIR = join(homedir(), ".claude", "ide");
 var LOCK_SCAN_INTERVAL_MS = 2e3;
@@ -88,6 +92,7 @@ var win32Behavior = {
     }
   },
   isDiskPath(path) {
+    if (/^[a-zA-Z]:/.test(path)) return true;
     if (!SCHEME_RE.test(path)) return true;
     if (path.toLowerCase().startsWith("file://")) return true;
     return false;
@@ -592,7 +597,7 @@ var IdeBridge = class {
       void this.rpc("initialize", {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "@deepseek-ai/dsh-ide-context", version: "0.1.0" }
+        clientInfo: { name: "@deepseek-ai/dsh-ide-context", version: VERSION }
       }).then((result) => {
         if (result !== void 0 && typeof result === "object" && result.error === void 0) {
           this.ws?.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
@@ -765,15 +770,20 @@ ${renderState(snapshot, strategy)}`;
 }
 
 // src/index.ts
-function latestInjectedState(agent) {
-  for (const event of [...agent.session.events].reverse()) {
-    if (event.type === "user/message" && event.data.source.kind === "plugin" && event.data.source.plugin === name) {
-      const [block] = event.data.content;
-      if (block?.type !== "text") return void 0;
-      const newline = block.text.indexOf("\n");
-      const state = newline === -1 ? "" : block.text.slice(newline + 1);
-      return { state, time: event.time };
-    }
+function isOwnInjection(source) {
+  const record = source;
+  return record.kind === SOURCE_KIND || record.kind === "plugin" && record.plugin === name;
+}
+async function latestInjectedState(agent) {
+  const events = await agent.session.readEvents();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event === void 0 || event.type !== "user/message" || !isOwnInjection(event.data.source)) continue;
+    const [block] = event.data.content;
+    if (block?.type !== "text") return void 0;
+    const newline = block.text.indexOf("\n");
+    const state = newline === -1 ? "" : block.text.slice(newline + 1);
+    return { state, time: event.time };
   }
   return void 0;
 }
@@ -801,7 +811,7 @@ function apply(ctx, config) {
     const decision = await next();
     if (decision.kind === "reject" || signal.aborted || step !== 1) return decision;
     bridge.followWorkspace(agent.session.header.cwd);
-    const previous = latestInjectedState(agent);
+    const previous = await latestInjectedState(agent);
     if (refreshIntervalMs !== void 0 && refreshIntervalMs > 0 && previous !== void 0) {
       const now = Date.now();
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision;
@@ -813,11 +823,11 @@ function apply(ctx, config) {
     if (previous !== void 0 && previous.state === state) return decision;
     const text = renderReading(snapshot, turn);
     return {
-      kind: "enter",
+      ...decision,
       messages: [
         createUserMessage({
           content: [{ type: "text", text }],
-          source: { kind: "plugin", plugin: name, form: "snapshot", sections: [{ name, text }] }
+          source: { kind: SOURCE_KIND, form: "snapshot", sections: [{ name, text }] }
         }),
         ...decision.messages
       ]

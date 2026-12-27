@@ -20,16 +20,4 @@ await build({
   sourcemap: false,
 })
 
-// Rebuild the invariant companion too (published as ./invariant).
-await build({
-  entryPoints: [resolve(here, 'src/invariant.ts')],
-  outfile: resolve(here, 'invariant.js'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'es2024',
-  external: ['@deepseek-ai/*', 'node:*'],
-  sourcemap: false,
-})
-
-console.log('built index.js and invariant.js')
+console.log('built index.js')

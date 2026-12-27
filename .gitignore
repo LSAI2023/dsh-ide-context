@@ -1,5 +1,6 @@
 # Dependencies (devDependencies install here; runtime @deepseek-ai/* resolve from the harness)
 node_modules/
+.npm-cache/
 
 # macOS
 .DS_Store

@@ -1,16 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import AgentRegistry, { agentEvents, Inbox, type Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import * as ideContext from '@deepseek-ai/dsh-ide-context'
-import type { IdeSnapshot } from '@deepseek-ai/dsh-ide-context'
-import { IdeBridge } from '@deepseek-ai/dsh-ide-context'
-
-const SIGNAL = new AbortController().signal
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { Context } from '@deepseek-ai/cordis'
+import * as ideContext from '../src/index.js'
+import type { IdeSnapshot } from '../src/index.js'
+import { IdeBridge } from '../src/index.js'
 
 /** Minimal logger accepted by scanLatestLock and the bridge. */
 const quietLogger = {
@@ -20,6 +16,11 @@ const quietLogger = {
   info: vi.fn(),
   success: vi.fn(),
 } as unknown as Context['logger']
+
+/** A valid file URL for `path` on every platform (drive letter included on Windows). */
+function fileUri(path: string): string {
+  return pathToFileURL(resolve(path)).href
+}
 
 function snapshot(overrides: Partial<IdeSnapshot> = {}): IdeSnapshot {
   return {
@@ -46,6 +47,11 @@ describe('scanLatestLock', () => {
     dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
     lockFile('1000.lock', { ideName: 'IntelliJ IDEA', pid: 1, authToken: 'old', workspaceFolders: ['/a'] })
     lockFile('2000.lock', { ideName: 'Visual Studio Code', pid: 2, authToken: 'new-token', workspaceFolders: ['/b', '/c'] })
+    // Distinct mtimes: same-millisecond writes otherwise make "newest" ambiguous.
+    const old = new Date(1_000_000)
+    const recent = new Date(2_000_000)
+    utimesSync(join(dir, '1000.lock'), old, old)
+    utimesSync(join(dir, '2000.lock'), recent, recent)
     const lock = ideContext.scanLatestLock(dir, quietLogger)
     expect(lock).toMatchObject({ port: 2000, ideName: 'Visual Studio Code', pid: 2, authToken: 'new-token' })
     expect(lock?.workspaceFolders).toEqual(['/b', '/c'])
@@ -186,10 +192,15 @@ describe('IdeBridge.followWorkspace rebuilding', () => {
     dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
     lockFile(65291, ['/Users/lsai/workspace/project-a'])
     bridge = new IdeBridge(dir, 5000, quietLogger)
-    const connect = vi.spyOn(IdeBridge.prototype as never, 'connect' as never)
+    const connect = vi.spyOn(IdeBridge.prototype as never, 'connect' as never).mockImplementation(() => {})
 
     bridge.followWorkspace('/Users/lsai/workspace/project-a')
     const afterFirst = connect.mock.calls.length
+    // A live socket is the second half of the short-circuit condition.
+    ;(bridge as unknown as { ws?: { isOpen: () => boolean; close: () => void } }).ws = {
+      isOpen: () => true,
+      close: () => {},
+    }
     bridge.followWorkspace('/Users/lsai/workspace/project-a')
     bridge.followWorkspace('/Users/lsai/workspace/project-a')
 
@@ -240,23 +251,29 @@ describe('opened-files extraction', () => {
   it('parses the VS Code getOpenEditors tabs object (uri + fileName entries)', () => {
     const payload = JSON.stringify({
       tabs: [
-        { uri: 'file:///a/b.java', isActive: false },
-        { uri: 'file:///c/d.ts', fileName: '/c/d.ts', isActive: true },
+        { uri: fileUri('/a/b.java'), isActive: false },
+        { fileName: '/c/d.ts', isActive: true },
       ],
     })
     const result = { content: [{ type: 'text', text: payload }] }
-    expect(ideContext.extractOpenedFiles(result)).toEqual(['/a/b.java', '/c/d.ts'])
+    expect(ideContext.extractOpenedFiles(result)).toEqual([resolve('/a/b.java'), '/c/d.ts'])
+  })
+
+  it('keeps a fileName entry that is a bare absolute path on every platform', () => {
+    const file = resolve('/a/real.ts')
+    const result = { content: [{ type: 'text', text: JSON.stringify({ tabs: [{ fileName: file }] }) }] }
+    expect(ideContext.extractOpenedFiles(result)).toEqual([file])
   })
 
   it('decodes file:// uris and prefers fileName when present', () => {
     const payload = JSON.stringify({
       tabs: [
-        { uri: 'file:///Users/x/a%20b.ts' },
-        { uri: 'file:///wrong.ts', fileName: '/Users/x/real.ts' },
+        { uri: fileUri('/Users/x/a b.ts') },
+        { uri: fileUri('/wrong.ts'), fileName: '/Users/x/real.ts' },
       ],
     })
     const result = { content: [{ type: 'text', text: payload }] }
-    expect(ideContext.extractOpenedFiles(result)).toEqual(['/Users/x/a b.ts', '/Users/x/real.ts'])
+    expect(ideContext.extractOpenedFiles(result)).toEqual([resolve('/Users/x/a b.ts'), '/Users/x/real.ts'])
   })
 
   it('returns an empty list for an empty tabs object (no editors open)', () => {
@@ -267,14 +284,14 @@ describe('opened-files extraction', () => {
   it('drops virtual-document URIs (git:, output:) while keeping real files', () => {
     const payload = JSON.stringify({
       tabs: [
-        { uri: 'file:///a/real.js' },
+        { uri: fileUri('/a/real.js') },
         { fileName: '/a/real2.ts' },
         { uri: 'git:/a/README.md?%7B%22path%22%3A%22x%22%7D' },
         { uri: 'output:renderer' },
       ],
     })
     const result = { content: [{ type: 'text', text: payload }] }
-    expect(ideContext.extractOpenedFiles(result)).toEqual(['/a/real.js', '/a/real2.ts'])
+    expect(ideContext.extractOpenedFiles(result)).toEqual([resolve('/a/real.js'), '/a/real2.ts'])
   })
 
   it('returns undefined when the result has no usable text', () => {
@@ -374,7 +391,7 @@ describe('rendering', () => {
 })
 
 // ---------------------------------------------------------------------------
-// agent/pre-step injection
+// agent/pre-step injection (DSH 0.4.x)
 // ---------------------------------------------------------------------------
 
 type IdeContextStub = {
@@ -383,69 +400,125 @@ type IdeContextStub = {
   awaitLatest?: (timeoutMs: number) => Promise<IdeSnapshot | undefined>
 }
 
-function sessionAgent(session: Session, id = 'agent'): Agent {
+type InjectedSource = {
+  kind: string
+  plugin?: string
+  form?: string
+  sections?: { name: string; text: string }[]
+}
+
+type InjectedBlock = { type: string; text?: string }
+
+type InjectedMessage = {
+  role?: string
+  source: InjectedSource
+  content: InjectedBlock[]
+}
+
+type FakeEvent = {
+  type: string
+  time: number
+  data: { source?: InjectedSource; content?: InjectedBlock[] }
+}
+
+type FakeAgent = {
+  events: FakeEvent[]
+  session: {
+    header: { cwd: string | undefined }
+    readEvents: () => Promise<FakeEvent[]>
+  }
+}
+
+type PreStepPayload = {
+  agent: FakeAgent
+  turn: number,
+  step: number,
+  signal: AbortSignal
+  messages: unknown[]
+}
+
+type PreStepDecision =
+  | { kind: 'reject' }
+  | { kind: 'enter'; messages: InjectedMessage[]; startsRequestSeries?: true }
+
+type PreStepHandler = (
+  payload: PreStepPayload,
+  next: () => Promise<PreStepDecision>,
+) => Promise<PreStepDecision>
+
+const SIGNAL = new AbortController().signal
+
+function fakeAgent(events: FakeEvent[] = [], cwd: string | undefined = '/work/project'): FakeAgent {
   return {
-    id: SessionId(id),
-    options: {},
-    session,
-    inbox: new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} }),
-    status: 'running',
-    ctx: new Context(),
-    send: () => {},
-    followup: () => {},
-    steer: () => {},
-    inject: () => { throw new Error('ide-context must append directly to the open step') },
-    cancel() {},
-    runMaintenance: task => task(new AbortController().signal),
-    whenIdle: () => Promise.resolve(),
+    events,
+    session: {
+      header: { cwd },
+      readEvents: async () => [...events],
+    },
   }
 }
 
-function openMessageTurn(session: Session, turn: number): void {
-  session.append('turn/start', { turn })
-  session.append('user/message', createUserMessage({
-    content: [{ type: 'text', text: `turn ${turn}` }],
-    source: { kind: 'user' },
-  }), { surfaceOp: 'append' })
+function textOf(message: InjectedMessage): string {
+  return message.content.find(block => block.type === 'text')?.text ?? ''
 }
 
-function contextTexts(session: Session): string[] {
-  const texts: string[] = []
-  for (const event of session.events) {
-    if (event.type === 'user/message'
-      && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === 'ide-context') {
-      texts.push(event.data.content.find(block => block.type === 'text')?.text ?? '')
-    }
+function injectionEvent(message: InjectedMessage, time: number): FakeEvent {
+  return {
+    type: 'user/message',
+    time,
+    data: { source: message.source, content: message.content },
   }
-  return texts
+}
+
+function isOwnSource(source: InjectedSource | undefined): boolean {
+  return source?.kind === 'plugin:ide-context'
+    || (source?.kind === 'plugin' && source.plugin === 'ide-context')
+}
+
+function injectedTexts(agent: FakeAgent): string[] {
+  return agent.events
+    .filter(event => event.type === 'user/message' && isOwnSource(event.data.source))
+    .map(event => event.data.content?.find(block => block.type === 'text')?.text ?? '')
+}
+
+function capturePreStep(
+  snap: IdeSnapshot | undefined,
+  config: Record<string, unknown> = {},
+  stub?: IdeContextStub,
+): PreStepHandler {
+  let handler: PreStepHandler | undefined
+  const ideStub = stub ?? { latest: () => snap, followWorkspace: () => {} }
+  const ctx = {
+    get: () => ideStub,
+    on: (event: string, listener: PreStepHandler) => {
+      if (event === 'agent/pre-step') handler = listener
+      return () => {}
+    },
+    logger: quietLogger,
+  }
+  ideContext.apply(ctx as never, config as never)
+  if (handler === undefined) throw new Error('agent/pre-step listener was not registered')
+  return handler
 }
 
 async function fire(
-  ctx: Context,
-  agent: Agent,
+  handler: PreStepHandler,
+  agent: FakeAgent,
   turn: number,
-  step: number,
+  step = 1,
   signal: AbortSignal = SIGNAL,
-): Promise<void> {
-  const decision = await agentEvents(ctx, agent).waterfall(
-    'agent/pre-step',
-    { messages: [], turn, step, signal },
-    () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
+): Promise<PreStepDecision> {
+  const decision = await handler(
+    { agent, turn, step, signal, messages: [] },
+    async () => ({ kind: 'enter', messages: [] }),
   )
   if (decision.kind === 'enter') {
+    const time = Date.now()
     for (const message of decision.messages) {
-      agent.session.append('user/message', message, { surfaceOp: 'append' })
+      agent.events.push(injectionEvent(message, time))
     }
   }
-}
-
-async function mount(snap: IdeSnapshot | undefined, config: Record<string, unknown> = {}): Promise<Context> {
-  const ctx = new Context()
-  await ctx.plugin(AgentRegistry)
-  ctx.provide('ideContext', { latest: () => snap, followWorkspace: () => {} } as never)
-  await ctx.plugin(ideContext, config)
-  return ctx
+  return decision
 }
 
 afterEach(() => {
@@ -454,62 +527,105 @@ afterEach(() => {
 
 describe('ide-context injection', () => {
   it('injects the IDE snapshot on the first step of a turn', async () => {
-    const ctx = await mount(snapshot())
-    const session = Session.create(SessionId('first'))
-    openMessageTurn(session, 1)
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
+    const decision = await fire(handler, agent, 1, 1)
 
-    const texts = contextTexts(session)
+    expect(decision.kind).toBe('enter')
+    const texts = injectedTexts(agent)
     expect(texts).toHaveLength(1)
     expect(texts[0]).toContain('ide context (turn 1):')
     expect(texts[0]).toContain('- /work/project/src/Main.java')
-    const event = session.events.at(-1)
+    const event = agent.events.at(-1)
     if (event?.type !== 'user/message') throw new Error('missing ide context')
-    expect(event.data.source).toMatchObject({
-      kind: 'plugin',
-      plugin: 'ide-context',
+    expect(event.data.source).toEqual({
+      kind: 'plugin:ide-context',
       form: 'snapshot',
-      sections: [{ name: 'ide-context' }],
+      sections: [{ name: 'ide-context', text: texts[0] }],
     })
-    expect(event.surfaceOp).toBe('append')
   })
 
   it('does not inject on later steps of the same turn', async () => {
-    const ctx = await mount(snapshot())
-    const session = Session.create(SessionId('steps'))
-    openMessageTurn(session, 1)
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
-    await fire(ctx, sessionAgent(session), 1, 2)
+    await fire(handler, agent, 1, 1)
+    const decision = await fire(handler, agent, 1, 2)
 
-    expect(contextTexts(session)).toHaveLength(1)
+    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(injectedTexts(agent)).toHaveLength(1)
   })
 
   it('does not inject again while the rendered state is unchanged', async () => {
-    const ctx = await mount(snapshot())
-    const session = Session.create(SessionId('stable'))
-    openMessageTurn(session, 1)
-    openMessageTurn(session, 2)
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
-    await fire(ctx, sessionAgent(session), 2, 1)
+    await fire(handler, agent, 1, 1)
+    await fire(handler, agent, 2, 1)
 
-    expect(contextTexts(session)).toHaveLength(1)
+    expect(injectedTexts(agent)).toHaveLength(1)
+  })
+
+  it('recognizes migrated 0.1.x readings without injecting again', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    await fire(handler, agent, 1, 1)
+
+    // DSH's v4 migration rewrites { kind: 'plugin', plugin: 'ide-context' }
+    // to { kind: 'plugin:ide-context' } and drops the plugin field.
+    const original = agent.events[0]!
+    const source = original.data.source!
+    agent.events.splice(0, 1, {
+      type: 'user/message',
+      time: original.time,
+      data: {
+        source: { kind: 'plugin:ide-context', form: source.form, sections: source.sections },
+        content: original.data.content,
+      },
+    })
+
+    await fire(handler, agent, 2, 1)
+    expect(injectedTexts(agent)).toHaveLength(1)
+  })
+
+  it('still recognizes un-migrated legacy plugin readings read-only', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    await fire(handler, agent, 1, 1)
+
+    const original = agent.events[0]!
+    const source = original.data.source!
+    agent.events.splice(0, 1, {
+      type: 'user/message',
+      time: original.time,
+      data: {
+        source: {
+          kind: 'plugin',
+          plugin: 'ide-context',
+          form: source.form,
+          sections: source.sections,
+        },
+        content: original.data.content,
+      },
+    })
+
+    await fire(handler, agent, 2, 1)
+    expect(injectedTexts(agent)).toHaveLength(1)
+    // No new event was written: the legacy record stays the only one.
+    expect(agent.events).toHaveLength(1)
   })
 
   it('re-injects when the selection changed', async () => {
     const snap = snapshot()
-    const ctx = new Context()
-    await ctx.plugin(AgentRegistry)
     let current: IdeSnapshot = snap
-    ctx.provide('ideContext', { latest: () => current, followWorkspace: () => {} } as IdeContextStub as never)
-    await ctx.plugin(ideContext, {})
-    const session = Session.create(SessionId('changed'))
-    openMessageTurn(session, 1)
-    openMessageTurn(session, 2)
+    const handler = capturePreStep(undefined, {}, {
+      latest: () => current,
+      followWorkspace: () => {},
+    })
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
+    await fire(handler, agent, 1, 1)
     current = {
       ...snap,
       selection: {
@@ -519,28 +635,83 @@ describe('ide-context injection', () => {
         text: 'new selection',
       },
     }
-    await fire(ctx, sessionAgent(session), 2, 1)
+    await fire(handler, agent, 2, 1)
 
-    const texts = contextTexts(session)
+    const texts = injectedTexts(agent)
     expect(texts).toHaveLength(2)
     expect(texts[1]).toContain('The user selected lines 10 to 11 from /work/project/src/Main.java:')
     expect(texts[1]).toContain('new selection')
   })
 
+  it('suppresses injections within refreshIntervalMs and resumes after it', async () => {
+    const now = vi.spyOn(Date, 'now')
+    now.mockReturnValue(1_000_000)
+    let current = snapshot()
+    const handler = capturePreStep(undefined, { refreshIntervalMs: 60_000 }, {
+      latest: () => current,
+      followWorkspace: () => {},
+    })
+    const agent = fakeAgent()
+
+    await fire(handler, agent, 1, 1)
+    current = snapshot({ openedFiles: ['/work/project/other.ts'] })
+    now.mockReturnValue(1_059_999)
+    await fire(handler, agent, 2, 1)
+    expect(injectedTexts(agent)).toHaveLength(1)
+
+    now.mockReturnValue(1_060_000)
+    await fire(handler, agent, 3, 1)
+    const texts = injectedTexts(agent)
+    expect(texts).toHaveLength(2)
+    expect(texts[1]).toContain('- /work/project/other.ts')
+  })
+
   it('is a no-op without any IDE data', async () => {
-    const ctx = await mount(undefined)
-    const session = Session.create(SessionId('none'))
-    openMessageTurn(session, 1)
+    const handler = capturePreStep(undefined)
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
+    const decision = await fire(handler, agent, 1, 1)
 
-    expect(contextTexts(session)).toHaveLength(0)
+    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(injectedTexts(agent)).toHaveLength(0)
+  })
+
+  it('does not inject when the step signal is aborted', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    const controller = new AbortController()
+    controller.abort()
+
+    const decision = await fire(handler, agent, 1, 1, controller.signal)
+
+    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(injectedTexts(agent)).toHaveLength(0)
+  })
+
+  it('preserves a downstream startsRequestSeries decision', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    const downstream: InjectedMessage = {
+      role: 'user',
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: 'the actual prompt' }],
+    }
+
+    const decision = await handler(
+      { agent, turn: 1, step: 1, signal: SIGNAL, messages: [] },
+      async () => ({ kind: 'enter', messages: [downstream], startsRequestSeries: true }),
+    )
+
+    expect(decision.kind).toBe('enter')
+    if (decision.kind !== 'enter') throw new Error('expected enter')
+    expect(decision.startsRequestSeries).toBe(true)
+    expect(decision.messages).toHaveLength(2)
+    expect(textOf(decision.messages[0]!)).toContain('ide context (turn 1):')
+    expect(decision.messages[1]).toBe(downstream)
   })
 
   it('waits for the first poll via awaitLatest instead of missing the first step', async () => {
     const snap = snapshot()
-    const ctx = new Context()
-    await ctx.plugin(AgentRegistry)
     let resolved = false
     const stub: IdeContextStub = {
       latest: () => (resolved ? snap : undefined),
@@ -551,14 +722,12 @@ describe('ide-context injection', () => {
         return snap
       },
     }
-    ctx.provide('ideContext', stub as never)
-    await ctx.plugin(ideContext, {})
-    const session = Session.create(SessionId('await-first'))
-    openMessageTurn(session, 1)
+    const handler = capturePreStep(undefined, {}, stub)
+    const agent = fakeAgent()
 
-    await fire(ctx, sessionAgent(session), 1, 1)
+    await fire(handler, agent, 1, 1)
 
-    const texts = contextTexts(session)
+    const texts = injectedTexts(agent)
     expect(texts).toHaveLength(1)
     expect(texts[0]).toContain('- /work/project/src/Main.java')
   })

@@ -17,6 +17,7 @@ import {
   OPENED_FILES_TOOLS,
   PROTOCOL_VERSION,
   SELECTION_TOOLS,
+  VERSION,
 } from './constants.js'
 import {
   filterFilesUnderRoots,
@@ -225,7 +226,7 @@ export class IdeBridge {
       void this.rpc('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: '@deepseek-ai/dsh-ide-context', version: '0.1.0' },
+        clientInfo: { name: '@deepseek-ai/dsh-ide-context', version: VERSION },
       }).then((result) => {
         if (result !== undefined && typeof result === 'object'
           && (result as { error?: unknown }).error === undefined) {

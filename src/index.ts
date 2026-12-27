@@ -18,11 +18,17 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  createUserMessage,
+  type ContextFormed,
+  type MessageSource,
+} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import {
   DATA_READY_TIMEOUT_MS,
   DEFAULT_LOCK_DIR,
   name,
+  SOURCE_KIND,
 } from './constants.js'
 import { IdeBridge } from './bridge.js'
 import { renderReading, renderState } from './format.js'
@@ -58,23 +64,44 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    'plugin:ide-context': { kind: 'plugin:ide-context' } & ContextFormed
+  }
+}
+
+/**
+ * Whether a durable user message is one of this plugin's readings.
+ *
+ * `plugin:ide-context` is also what DSH's v4 session migration assigns to the
+ * legacy `{ kind: 'plugin', plugin: 'ide-context' }` records written by 0.1.x.
+ * The legacy shape is still recognized read-only for sessions that were not
+ * migrated; new readings always use {@link SOURCE_KIND}.
+ */
+function isOwnInjection(source: MessageSource): boolean {
+  const record = source as { kind: string; plugin?: unknown }
+  return record.kind === SOURCE_KIND
+    || (record.kind === 'plugin' && record.plugin === name)
+}
+
 /**
  * The stable state block of this plugin's latest durable injection, or
  * `undefined` when the session has none. Scans raw durable events so the
  * schedule survives compaction and resumed processes without process-local
  * cache state.
  */
-function latestInjectedState(agent: Agent): { state: string; time: number } | undefined {
-  for (const event of [...agent.session.events].reverse()) {
-    if (event.type === 'user/message'
-      && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === name) {
-      const [block] = event.data.content
-      if (block?.type !== 'text') return undefined
-      const newline = block.text.indexOf('\n')
-      const state = newline === -1 ? '' : block.text.slice(newline + 1)
-      return { state, time: event.time }
-    }
+async function latestInjectedState(agent: Agent): Promise<{ state: string; time: number } | undefined> {
+  const events = await agent.session.readEvents()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined
+      || event.type !== 'user/message'
+      || !isOwnInjection(event.data.source)) continue
+    const [block] = event.data.content
+    if (block?.type !== 'text') return undefined
+    const newline = block.text.indexOf('\n')
+    const state = newline === -1 ? '' : block.text.slice(newline + 1)
+    return { state, time: event.time }
   }
   return undefined
 }
@@ -118,7 +145,7 @@ export function apply(ctx: Context, config: Config): void {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     bridge.followWorkspace(agent.session.header.cwd)
-    const previous = latestInjectedState(agent)
+    const previous = await latestInjectedState(agent)
     if (refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== undefined) {
       const now = Date.now()
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision
@@ -130,11 +157,11 @@ export function apply(ctx: Context, config: Config): void {
     if (previous !== undefined && previous.state === state) return decision
     const text = renderReading(snapshot, turn)
     return {
-      kind: 'enter',
+      ...decision,
       messages: [
         createUserMessage({
           content: [{ type: 'text', text }],
-          source: { kind: 'plugin', plugin: name, form: 'snapshot', sections: [{ name, text }] },
+          source: { kind: SOURCE_KIND, form: 'snapshot', sections: [{ name, text }] },
         }),
         ...decision.messages,
       ],

@@ -118,6 +118,7 @@ const win32Behavior: PathBehavior = {
   },
   isDiskPath(path) {
     // On Windows a bare <scheme>: is virtual; a drive letter (C:) is a real path.
+    if (/^[a-zA-Z]:/.test(path)) return true
     if (!SCHEME_RE.test(path)) return true
     if (path.toLowerCase().startsWith('file://')) return true
     return false

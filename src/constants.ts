@@ -11,6 +11,15 @@ import { join } from 'node:path'
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'ide-context'
 
+/** Plugin version reported to the IDE bridge; keep in sync with package.json. */
+export const VERSION = '0.2.0'
+
+/**
+ * Durable message source kind for this plugin's readings. Matches the kind
+ * DSH's v4 session migration assigns to legacy `{ kind: 'plugin', plugin: 'ide-context' }` records.
+ */
+export const SOURCE_KIND = `plugin:${name}` as const
+
 /** The agent registry that owns pre-step processing. */
 export const inject = ['agents']
 
