@@ -33,7 +33,13 @@ import {
 } from './constants.js'
 import { IdeBridge } from './bridge.js'
 import { renderReading, renderState } from './format.js'
-import { toChatSnapshot, validatePositiveInteger, type Config, type IdeSnapshot } from './types.js'
+import {
+  toChatSnapshot,
+  validatePositiveInteger,
+  type Config,
+  type IdeChatSnapshot,
+  type IdeSnapshot,
+} from './types.js'
 import type {} from '@deepseek-ai/dsh-client-connection'
 
 // ---------------------------------------------------------------------------
@@ -147,13 +153,22 @@ export function apply(ctx: Context, config: Config): void {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     bridge.followWorkspace(agent.session.header.cwd)
-    const previous = await latestInjectedState(agent)
+    let previous: { state: string; time: number } | undefined
+    try {
+      previous = await latestInjectedState(agent)
+    } catch (error) {
+      // A storage failure must not fail the turn: treat it as "no known
+      // previous injection" so the snapshot may simply be injected again.
+      ctx.logger.warn(`ide-context: cannot read session history: ${error instanceof Error ? error.message : String(error)}`)
+      previous = undefined
+    }
+    if (signal.aborted) return decision
     if (refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== undefined) {
       const now = Date.now()
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision
     }
     const snapshot = await readSnapshot(bridge, DATA_READY_TIMEOUT_MS)
-    if (snapshot === undefined) return decision
+    if (signal.aborted || snapshot === undefined) return decision
     const state = renderState(snapshot)
     if (state.length === 0) return decision
     if (previous !== undefined && previous.state === state) return decision
@@ -179,11 +194,19 @@ export function apply(ctx: Context, config: Config): void {
       methods: ['GET'],
       requestBody: 'buffered',
       fetch: async (request) => {
-        const bridge = ctx.get('ideContext')
+        // Read-only by design: the bridge follows only the workspace of the
+        // session that most recently ran a turn (via the pre-step listener).
+        // Answering a poll for a different workspace with an empty payload
+        // keeps parallel Web tabs or TUI sessions from fighting over the
+        // shared IDE connection instead of re-adopting the lock per poll.
         const rawCwd = new URL(request.url).searchParams.get('cwd')
-        const cwd = rawCwd === null || rawCwd === '' ? undefined : rawCwd
-        if (cwd !== undefined && bridge !== undefined) bridge.followWorkspaceIfChanged(cwd)
-        return new Response(JSON.stringify(toChatSnapshot(bridge?.latest())), {
+        const bridge = ctx.get('ideContext')
+        let payload: IdeChatSnapshot = { openedFiles: [] }
+        if (bridge !== undefined && rawCwd !== null && rawCwd !== '') {
+          const snapshot = bridge.latest()
+          if (snapshot !== undefined && bridge.matchesWorkspace(rawCwd)) payload = toChatSnapshot(snapshot)
+        }
+        return new Response(JSON.stringify(payload), {
           status: 200,
           headers: {
             'content-type': 'application/json; charset=utf-8',

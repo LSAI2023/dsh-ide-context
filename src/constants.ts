@@ -5,14 +5,32 @@
  * @module @deepseek-ai/dsh-ide-context/constants (internal)
  */
 
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'ide-context'
 
-/** Plugin version reported to the IDE bridge; keep in sync with package.json. */
-export const VERSION = '0.3.1'
+/**
+ * Plugin version reported to the IDE bridge, read from package.json so it
+ * cannot drift from the manifest. Both URL candidates are tried because
+ * `import.meta.url` is the bundle root at runtime but this source file under
+ * the test runner.
+ */
+function readManifestVersion(): string {
+  for (const relative of ['./package.json', '../package.json']) {
+    try {
+      const manifest = JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8')) as { version?: unknown }
+      if (typeof manifest.version === 'string') return manifest.version
+    } catch {
+      // Try the next candidate; fall through to the default below.
+    }
+  }
+  return '0.0.0'
+}
+
+export const VERSION = readManifestVersion()
 
 /**
  * Durable message source kind for this plugin's readings. Matches the kind

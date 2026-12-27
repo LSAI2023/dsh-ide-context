@@ -58,6 +58,17 @@ export interface IdeSelectionSummary {
 }
 
 /**
+ * Whether a selection carries visible content. IDE bridges report a cleared
+ * selection as a `(0,0)-(0,0)` empty caret (or drop the selection object
+ * entirely), which must never surface as "line 1 selected".
+ */
+export function hasUsableSelection(selection: IdeSelection): boolean {
+  return !(selection.start.line === 0 && selection.start.character === 0
+    && selection.end.line === 0 && selection.end.character === 0
+    && selection.text.length === 0)
+}
+
+/**
  * Live IDE snapshot exposed to the owner-only Web snapshot route. Selected text
  * stays out of this UI payload; the model still receives it in the session log.
  */
@@ -72,7 +83,7 @@ export function toChatSnapshot(snapshot: IdeSnapshot | undefined): IdeChatSnapsh
   if (snapshot === undefined) return { openedFiles: [] }
   const result: IdeChatSnapshot = { openedFiles: [...snapshot.openedFiles] }
   if (snapshot.ideName !== undefined) result.ideName = snapshot.ideName
-  if (snapshot.selection !== undefined) {
+  if (snapshot.selection !== undefined && hasUsableSelection(snapshot.selection)) {
     result.selection = {
       filePath: snapshot.selection.filePath,
       startLine: snapshot.selection.start.line + 1,

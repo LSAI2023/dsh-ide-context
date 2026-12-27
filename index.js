@@ -4,10 +4,21 @@ import {
 } from "@deepseek-ai/dsh-llm";
 
 // src/constants.ts
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var name = "ide-context";
-var VERSION = "0.3.1";
+function readManifestVersion() {
+  for (const relative of ["./package.json", "../package.json"]) {
+    try {
+      const manifest = JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
+      if (typeof manifest.version === "string") return manifest.version;
+    } catch {
+    }
+  }
+  return "0.0.0";
+}
+var VERSION = readManifestVersion();
 var SOURCE_KIND = `plugin:${name}`;
 var SNAPSHOT_ROUTE = "/api/ide-context/snapshot";
 var inject = ["agents"];
@@ -22,11 +33,11 @@ var OPENED_FILES_TOOLS = ["get_all_opened_file_paths", "getOpenEditors"];
 var SELECTION_TOOLS = ["getCurrentSelection", "getLatestSelection"];
 
 // src/lock.ts
-import { readdirSync, readFileSync as readFileSync2, statSync } from "node:fs";
+import { readdirSync, readFileSync as readFileSync3, statSync } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/platform.ts
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 function detectPlatform() {
@@ -34,7 +45,7 @@ function detectPlatform() {
   if (process.platform === "win32") return "windows";
   if (process.platform === "linux") {
     try {
-      const proc = readFileSync("/proc/version", "utf8").toLowerCase();
+      const proc = readFileSync2("/proc/version", "utf8").toLowerCase();
       if (proc.includes("microsoft") || proc.includes("wsl")) return "wsl";
     } catch {
     }
@@ -152,7 +163,7 @@ function scanLocks(lockDir, logger) {
     if (!Number.isInteger(port) || port <= 0) continue;
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync2(path, "utf8"));
+      parsed = JSON.parse(readFileSync3(path, "utf8"));
     } catch (error) {
       logger.warn(`ide-context: unreadable lock file ${path}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
@@ -291,11 +302,14 @@ var Config = z.object({
   pollIntervalMs: z.number(),
   lockDir: z.string()
 });
+function hasUsableSelection(selection) {
+  return !(selection.start.line === 0 && selection.start.character === 0 && selection.end.line === 0 && selection.end.character === 0 && selection.text.length === 0);
+}
 function toChatSnapshot(snapshot) {
   if (snapshot === void 0) return { openedFiles: [] };
   const result = { openedFiles: [...snapshot.openedFiles] };
   if (snapshot.ideName !== void 0) result.ideName = snapshot.ideName;
-  if (snapshot.selection !== void 0) {
+  if (snapshot.selection !== void 0 && hasUsableSelection(snapshot.selection)) {
     result.selection = {
       filePath: snapshot.selection.filePath,
       startLine: snapshot.selection.start.line + 1,
@@ -543,13 +557,14 @@ var IdeBridge = class {
     this.reselect();
   }
   /**
-   * Follow `cwd` only when it differs from the workspace already followed.
-   * Used by the Web snapshot route so polling never re-adopts a lock (and
-   * reconnects a pending or dropped socket) while the workspace is unchanged.
+   * Whether `cwd` is inside the workspace this bridge currently follows. The
+   * Web snapshot route is read-only and uses this to answer only the session
+   * whose workspace the bridge is actually following; everything else gets an
+   * empty payload instead of re-adopting the lock (which would reset the
+   * snapshot and reconnect the socket mid-turn).
    */
-  followWorkspaceIfChanged(cwd) {
-    if (this.disposed || cwd === this.cwd) return;
-    this.followWorkspace(cwd);
+  matchesWorkspace(cwd) {
+    return this.isInWorkspace(cwd);
   }
   reselect() {
     if (this.disposed) return;
@@ -760,9 +775,7 @@ var IdeBridge = class {
 // src/format.ts
 var claudeSelectionStrategy = {
   render(selection) {
-    if (selection.start.line === 0 && selection.start.character === 0 && selection.end.line === 0 && selection.end.character === 0 && selection.text.length === 0) {
-      return void 0;
-    }
+    if (!hasUsableSelection(selection)) return void 0;
     const startLine = selection.start.line + 1;
     const endLine = selection.end.line + 1;
     const linesLabel = startLine === endLine ? `line ${startLine}` : `lines ${startLine} to ${endLine}`;
@@ -834,13 +847,20 @@ function apply(ctx, config) {
     const decision = await next();
     if (decision.kind === "reject" || signal.aborted || step !== 1) return decision;
     bridge.followWorkspace(agent.session.header.cwd);
-    const previous = await latestInjectedState(agent);
+    let previous;
+    try {
+      previous = await latestInjectedState(agent);
+    } catch (error) {
+      ctx.logger.warn(`ide-context: cannot read session history: ${error instanceof Error ? error.message : String(error)}`);
+      previous = void 0;
+    }
+    if (signal.aborted) return decision;
     if (refreshIntervalMs !== void 0 && refreshIntervalMs > 0 && previous !== void 0) {
       const now = Date.now();
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision;
     }
     const snapshot = await readSnapshot(bridge, DATA_READY_TIMEOUT_MS);
-    if (snapshot === void 0) return decision;
+    if (signal.aborted || snapshot === void 0) return decision;
     const state = renderState(snapshot);
     if (state.length === 0) return decision;
     if (previous !== void 0 && previous.state === state) return decision;
@@ -862,11 +882,14 @@ function apply(ctx, config) {
       methods: ["GET"],
       requestBody: "buffered",
       fetch: async (request) => {
-        const bridge2 = ctx.get("ideContext");
         const rawCwd = new URL(request.url).searchParams.get("cwd");
-        const cwd = rawCwd === null || rawCwd === "" ? void 0 : rawCwd;
-        if (cwd !== void 0 && bridge2 !== void 0) bridge2.followWorkspaceIfChanged(cwd);
-        return new Response(JSON.stringify(toChatSnapshot(bridge2?.latest())), {
+        const bridge2 = ctx.get("ideContext");
+        let payload = { openedFiles: [] };
+        if (bridge2 !== void 0 && rawCwd !== null && rawCwd !== "") {
+          const snapshot = bridge2.latest();
+          if (snapshot !== void 0 && bridge2.matchesWorkspace(rawCwd)) payload = toChatSnapshot(snapshot);
+        }
+        return new Response(JSON.stringify(payload), {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",

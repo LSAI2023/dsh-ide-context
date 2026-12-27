@@ -8,7 +8,7 @@
  */
 
 import { READING_PREFIX } from './constants.js'
-import type { IdeSelection, IdeSnapshot } from './types.js'
+import { hasUsableSelection, type IdeSelection, type IdeSnapshot } from './types.js'
 
 /**
  * One pluggable selection-line strategy. The baseline renders Claude Code's
@@ -22,10 +22,7 @@ export interface SelectionRenderStrategy {
 /** Baseline strategy: Claude Code's 1-based inclusive selection prose. */
 export const claudeSelectionStrategy: SelectionRenderStrategy = {
   render(selection) {
-    if (selection.start.line === 0 && selection.start.character === 0
-      && selection.end.line === 0 && selection.end.character === 0 && selection.text.length === 0) {
-      return undefined
-    }
+    if (!hasUsableSelection(selection)) return undefined
     const startLine = selection.start.line + 1
     const endLine = selection.end.line + 1
     const linesLabel = startLine === endLine ? `line ${startLine}` : `lines ${startLine} to ${endLine}`

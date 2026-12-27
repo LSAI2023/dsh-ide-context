@@ -90,7 +90,7 @@ const posix: PathBehavior = {
 }
 
 /** Windows (native) path behavior: case-insensitive drives + backslash separators. */
-const win32Behavior: PathBehavior = {
+export const win32Behavior: PathBehavior = {
   normalizePath(path) {
     return normalizeDriveLetter(win32.resolve(path))
   },

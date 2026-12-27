@@ -151,13 +151,14 @@ export class IdeBridge {
   }
 
   /**
-   * Follow `cwd` only when it differs from the workspace already followed.
-   * Used by the Web snapshot route so polling never re-adopts a lock (and
-   * reconnects a pending or dropped socket) while the workspace is unchanged.
+   * Whether `cwd` is inside the workspace this bridge currently follows. The
+   * Web snapshot route is read-only and uses this to answer only the session
+   * whose workspace the bridge is actually following; everything else gets an
+   * empty payload instead of re-adopting the lock (which would reset the
+   * snapshot and reconnect the socket mid-turn).
    */
-  followWorkspaceIfChanged(cwd: string | undefined): void {
-    if (this.disposed || cwd === this.cwd) return
-    this.followWorkspace(cwd)
+  matchesWorkspace(cwd: string): boolean {
+    return this.isInWorkspace(cwd)
   }
 
   private reselect(): void {

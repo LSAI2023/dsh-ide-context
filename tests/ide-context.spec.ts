@@ -7,6 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import * as ideContext from '../src/index.js'
 import type { IdeSnapshot } from '../src/index.js'
 import { IdeBridge } from '../src/index.js'
+import { win32Behavior } from '../src/platform.js'
 
 /** Minimal logger accepted by scanLatestLock and the bridge. */
 const quietLogger = {
@@ -207,18 +208,18 @@ describe('IdeBridge.followWorkspace rebuilding', () => {
     expect(connect.mock.calls.length).toBe(afterFirst)
   })
 
-  it('followWorkspaceIfChanged does not re-select the same cwd', () => {
+  it('matchesWorkspace reports the currently followed workspace', () => {
     dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
     lockFile(65291, ['/Users/lsai/workspace/project-a'])
     bridge = new IdeBridge(dir, 5000, quietLogger)
     const connect = vi.spyOn(IdeBridge.prototype as never, 'connect' as never).mockImplementation(() => {})
 
-    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
-    const afterFirst = connect.mock.calls.length
-    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
-    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
-
-    expect(connect.mock.calls.length).toBe(afterFirst)
+    // Before any follow the filter roots are empty: everything matches.
+    expect(bridge.matchesWorkspace('/Users/lsai/workspace/anywhere')).toBe(true)
+    bridge.followWorkspace('/Users/lsai/workspace/project-a')
+    expect(bridge.matchesWorkspace('/Users/lsai/workspace/project-a')).toBe(true)
+    expect(bridge.matchesWorkspace('/Users/lsai/workspace/project-a/src')).toBe(true)
+    expect(bridge.matchesWorkspace('/Users/lsai/workspace/project-b')).toBe(false)
   })
 
   it('latest() is undefined while only ideName is known (no files/selection yet)', () => {
@@ -703,6 +704,35 @@ describe('ide-context injection', () => {
     expect(injectedTexts(agent)).toHaveLength(0)
   })
 
+  it('keeps the turn alive when reading session history fails', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    agent.session.readEvents = async () => { throw new Error('storage boom') }
+
+    const decision = await fire(handler, agent, 1, 1)
+
+    // The failure is contained: the turn proceeds and the snapshot is simply
+    // injected as if the session had no previous reading.
+    expect(decision.kind).toBe('enter')
+    expect(injectedTexts(agent)).toHaveLength(1)
+  })
+
+  it('stops after awaiting when the step signal aborts mid-flight', async () => {
+    const handler = capturePreStep(snapshot())
+    const agent = fakeAgent()
+    const controller = new AbortController()
+    const original = agent.session.readEvents.bind(agent.session)
+    agent.session.readEvents = async () => {
+      controller.abort()
+      return original()
+    }
+
+    const decision = await fire(handler, agent, 1, 1, controller.signal)
+
+    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(injectedTexts(agent)).toHaveLength(0)
+  })
+
   it('preserves a downstream startsRequestSeries decision', async () => {
     const handler = capturePreStep(snapshot())
     const agent = fakeAgent()
@@ -755,13 +785,12 @@ type SnapshotRoute = {
   fetch: (request: Request) => Promise<Response>
 }
 
-function captureSnapshotRoute(snap: IdeSnapshot | undefined) {
+function captureSnapshotRoute(options: { snapshot?: IdeSnapshot; matches?: boolean } = {}) {
   let route: SnapshotRoute | undefined
-  const followWorkspaceIfChanged = vi.fn()
   const stub = {
-    latest: () => snap,
+    latest: () => options.snapshot,
     followWorkspace: vi.fn(),
-    followWorkspaceIfChanged,
+    matchesWorkspace: vi.fn(() => options.matches ?? true),
   }
   const ctx = {
     get: () => stub,
@@ -783,19 +812,21 @@ function captureSnapshotRoute(snap: IdeSnapshot | undefined) {
   }
   ideContext.apply(ctx as never, {})
   if (route === undefined) throw new Error('snapshot route was not registered')
-  return { route, followWorkspaceIfChanged }
+  return { route, stub }
 }
 
 describe('Web snapshot route', () => {
-  it('exposes a live, selection-text-free snapshot with 1-based lines and follows the session workspace', async () => {
-    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(snapshot({
-      selection: {
-        filePath: '/work/project/src/Main.java',
-        start: { line: 3, character: 1 },
-        end: { line: 5, character: 9 },
-        text: 'secret selected text',
-      },
-    }))
+  it('answers a matching workspace with a live, selection-text-free snapshot and no side effects', async () => {
+    const { route, stub } = captureSnapshotRoute({
+      snapshot: snapshot({
+        selection: {
+          filePath: '/work/project/src/Main.java',
+          start: { line: 3, character: 1 },
+          end: { line: 5, character: 9 },
+          text: 'secret selected text',
+        },
+      }),
+    })
 
     expect(route.path).toBe('/api/ide-context/snapshot')
     expect(route.methods).toEqual(['GET'])
@@ -818,23 +849,71 @@ describe('Web snapshot route', () => {
       },
     })
     expect(JSON.stringify(body)).not.toContain('secret selected text')
-    expect(followWorkspaceIfChanged).toHaveBeenCalledWith('/work/project')
+    // Read-only: polling must never re-adopt the lock or reconnect.
+    expect(stub.followWorkspace).not.toHaveBeenCalled()
+    expect(stub.matchesWorkspace).toHaveBeenCalledWith('/work/project')
   })
 
-  it('returns an empty payload without following a workspace when no IDE data exists', async () => {
-    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(undefined)
+  it('answers a different workspace with an empty payload', async () => {
+    const { route, stub } = captureSnapshotRoute({ snapshot: snapshot(), matches: false })
+
+    const response = await route.fetch(new Request(
+      `http://127.0.0.1/api/ide-context/snapshot?cwd=${encodeURIComponent('/other/project')}`,
+    ))
+
+    expect(await response.json()).toEqual({ openedFiles: [] })
+    expect(stub.followWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('returns an empty payload when no IDE data exists', async () => {
+    const { route, stub } = captureSnapshotRoute({})
 
     const response = await route.fetch(new Request('http://127.0.0.1/api/ide-context/snapshot'))
 
     expect(await response.json()).toEqual({ openedFiles: [] })
-    expect(followWorkspaceIfChanged).not.toHaveBeenCalled()
+    expect(stub.followWorkspace).not.toHaveBeenCalled()
   })
 
   it('ignores an empty cwd query parameter', async () => {
-    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(snapshot())
+    const { route, stub } = captureSnapshotRoute({ snapshot: snapshot() })
 
     await route.fetch(new Request('http://127.0.0.1/api/ide-context/snapshot?cwd='))
 
-    expect(followWorkspaceIfChanged).not.toHaveBeenCalled()
+    expect(stub.matchesWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('omits a cleared (empty-caret) selection instead of reporting line 1', async () => {
+    const { route } = captureSnapshotRoute({
+      snapshot: snapshot({
+        selection: {
+          filePath: '/work/project/src/Main.java',
+          start: { line: 0, character: 0 },
+          end: { line: 0, character: 0 },
+          text: '',
+        },
+      }),
+    })
+
+    const response = await route.fetch(new Request(
+      `http://127.0.0.1/api/ide-context/snapshot?cwd=${encodeURIComponent('/work/project')}`,
+    ))
+    const body = await response.json()
+
+    expect(body).toEqual({
+      ideName: 'IntelliJ IDEA',
+      openedFiles: ['/work/project/src/Main.java', '/work/project/pom.xml'],
+    })
+    expect(body).not.toHaveProperty('selection')
+  })
+})
+
+describe('win32 path behavior', () => {
+  it('treats drive-letter paths as real files and non-file schemes as virtual', () => {
+    expect(win32Behavior.isDiskPath('C:\\Users\\x\\a.ts')).toBe(true)
+    expect(win32Behavior.isDiskPath('c:/x/a.ts')).toBe(true)
+    expect(win32Behavior.isDiskPath('relative/a.ts')).toBe(true)
+    expect(win32Behavior.isDiskPath('file:///C:/x/a.ts')).toBe(true)
+    expect(win32Behavior.isDiskPath('git:/a/README.md')).toBe(false)
+    expect(win32Behavior.isDiskPath('output:renderer')).toBe(false)
   })
 })

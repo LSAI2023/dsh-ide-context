@@ -60,7 +60,7 @@ This may or may not be related to the current task.
 - 没有选区时：显示第一个打开的文件，以及其余文件的 `+N` 计数；
 - 悬停可查看完整的打开文件列表与完整路径。
 
-该 chip 每秒轮询一次仅限 owner 访问的 Host 路由（`/api/ide-context/snapshot`）；会话没有工作区或 IDE 尚未上报数据时自动隐藏。发送到浏览器的 UI 数据只包含文件路径与行号，**不包含选中文本**；选中文本仍只通过每轮的上下文注入进入模型。TUI、headless 等其他 profile 仍只使用 Host 侧的上下文注入。
+该 chip 每秒轮询一次仅限 owner 访问的 Host 路由（`/api/ide-context/snapshot`）；会话没有工作区、IDE 尚未上报数据、或共享 bridge 正跟随其他工作区时自动隐藏。该路由是只读的：bridge 只跟随最近一次实际运行 turn 的会话所在工作区，因此来自其他项目的并行会话（多浏览器标签页、同时使用 TUI）不会互相争抢同一个 IDE 连接。发送到浏览器的 UI 数据只包含文件路径与行号，**不包含选中文本**；选中文本仍只通过每轮的上下文注入进入模型。TUI、headless 等其他 profile 仍只使用 Host 侧的上下文注入。
 
 ## 依赖要求
 

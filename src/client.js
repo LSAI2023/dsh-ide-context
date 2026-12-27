@@ -279,6 +279,9 @@ window.__ModuleLoader__.load({
           locale: NS,
         }, IdeContextChip))
       },
+      // Test-only surface: pure helpers and the presentational component, so
+      // unit tests can cover label/tooltip behavior without a browser.
+      __test: { baseName, normalizeSelection, isSnapshot, lineLabel, StatusBar },
     }
   },
 })

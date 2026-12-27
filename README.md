@@ -60,7 +60,7 @@ In Web profiles the bundle also ships a browser half. It renders a compact chip 
 - otherwise: the first opened file and a `+N` count for additional opened files;
 - the complete opened-file list and full paths are available in the tooltip.
 
-The chip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace or the IDE has reported nothing. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
+The chip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace, the IDE has reported nothing, or the shared bridge is following a different workspace. The route is read-only: the bridge follows only the workspace of the session that most recently ran a turn, so parallel sessions from other projects (extra browser tabs, simultaneous TUI use) never fight over one IDE connection. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
 
 ## Requirements
 
