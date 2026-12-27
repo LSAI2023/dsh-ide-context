@@ -150,6 +150,16 @@ export class IdeBridge {
     this.reselect()
   }
 
+  /**
+   * Follow `cwd` only when it differs from the workspace already followed.
+   * Used by the Web snapshot route so polling never re-adopts a lock (and
+   * reconnects a pending or dropped socket) while the workspace is unchanged.
+   */
+  followWorkspaceIfChanged(cwd: string | undefined): void {
+    if (this.disposed || cwd === this.cwd) return
+    this.followWorkspace(cwd)
+  }
+
   private reselect(): void {
     if (this.disposed) return
     const candidates = scanLocks(this.lockDir, this.logger) ?? []

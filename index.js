@@ -7,8 +7,9 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 var name = "ide-context";
-var VERSION = "0.2.0";
+var VERSION = "0.3.0";
 var SOURCE_KIND = `plugin:${name}`;
+var SNAPSHOT_ROUTE = "/api/ide-context/snapshot";
 var inject = ["agents"];
 var DEFAULT_LOCK_DIR = join(homedir(), ".claude", "ide");
 var LOCK_SCAN_INTERVAL_MS = 2e3;
@@ -290,6 +291,19 @@ var Config = z.object({
   pollIntervalMs: z.number(),
   lockDir: z.string()
 });
+function toChatSnapshot(snapshot) {
+  if (snapshot === void 0) return { openedFiles: [] };
+  const result = { openedFiles: [...snapshot.openedFiles] };
+  if (snapshot.ideName !== void 0) result.ideName = snapshot.ideName;
+  if (snapshot.selection !== void 0) {
+    result.selection = {
+      filePath: snapshot.selection.filePath,
+      startLine: snapshot.selection.start.line + 1,
+      endLine: snapshot.selection.end.line + 1
+    };
+  }
+  return result;
+}
 function validatePositiveInteger(value, field) {
   if (value !== void 0 && (!Number.isSafeInteger(value) || value < 0)) {
     throw new TypeError(`ide-context: ${field} must be a non-negative safe integer, got ${String(value)}`);
@@ -527,6 +541,15 @@ var IdeBridge = class {
     if (this.disposed) return;
     this.cwd = cwd;
     this.reselect();
+  }
+  /**
+   * Follow `cwd` only when it differs from the workspace already followed.
+   * Used by the Web snapshot route so polling never re-adopts a lock (and
+   * reconnects a pending or dropped socket) while the workspace is unchanged.
+   */
+  followWorkspaceIfChanged(cwd) {
+    if (this.disposed || cwd === this.cwd) return;
+    this.followWorkspace(cwd);
   }
   reselect() {
     if (this.disposed) return;
@@ -833,6 +856,26 @@ function apply(ctx, config) {
       ]
     };
   }, { prepend: true });
+  ctx.inject(["connection"], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: SNAPSHOT_ROUTE,
+      methods: ["GET"],
+      requestBody: "buffered",
+      fetch: async (request) => {
+        const bridge2 = ctx.get("ideContext");
+        const rawCwd = new URL(request.url).searchParams.get("cwd");
+        const cwd = rawCwd === null || rawCwd === "" ? void 0 : rawCwd;
+        if (cwd !== void 0 && bridge2 !== void 0) bridge2.followWorkspaceIfChanged(cwd);
+        return new Response(JSON.stringify(toChatSnapshot(bridge2?.latest())), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store"
+          }
+        });
+      }
+    }), `${name}: Web snapshot route`);
+  });
 }
 export {
   Config,

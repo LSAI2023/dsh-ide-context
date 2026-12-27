@@ -4,6 +4,7 @@
 //
 // Usage: node build.mjs
 import { build } from 'esbuild'
+import { copyFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -20,4 +21,8 @@ await build({
   sourcemap: false,
 })
 
-console.log('built index.js')
+// The browser half ships as the loader-factory format verbatim; keep the
+// committed root artifact in sync with its source in src/.
+copyFileSync(resolve(here, 'src/client.js'), resolve(here, 'client.js'))
+
+console.log('built index.js and client.js')

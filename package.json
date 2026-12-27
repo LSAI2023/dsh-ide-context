@@ -1,15 +1,17 @@
 {
   "name": "@deepseek-ai/dsh-ide-context",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DeepSeek Harness bundle: inject the user's IDE context (open editors + current selection) into each turn, via the Claude Code IDE WebSocket bridge (IntelliJ IDEA & VS Code).",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
     "cordis.patch.yml"
   ],
   "scripts": {
@@ -24,6 +26,14 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   },
   "peerDependencies": {
@@ -35,6 +45,7 @@
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.3.0",
     "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.4.0-rc.1",
     "esbuild": "^0.28.1",
     "@types/node": "^22.0.0",

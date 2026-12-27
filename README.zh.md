@@ -52,6 +52,15 @@ This may or may not be related to the current task.
 
 选区块采用 Claude Code 的编辑器选区结构：1-based 的闭区间行号、选中文本，以及一句固定的 "可能相关也可能无关" 结尾。打开的文件由 `workspaceFolders` 与当前会话工作目录**精确匹配**的那个 IDE 解析，都不匹配时回退到最新的 lock。
 
+## Web 界面
+
+在 Web profile 中，bundle 还包含浏览器端模块。它会在输入框上方整行（`conversation.input.dock`）渲染一条紧凑状态条，实时显示当前会话工作区对应的 IDE 状态：
+
+- 选中文件及其 1-based 闭区间行号，例如 `Main.java:15–19`；
+- 打开的文件——最多显示前三个文件名与 `+N` 计数，悬停可查看完整列表。
+
+状态条每秒轮询一次仅限 owner 访问的 Host 路由（`/api/ide-context/snapshot`）；会话没有工作区或 IDE 尚未上报数据时自动隐藏。发送到浏览器的 UI 数据只包含文件路径与行号，**不包含选中文本**；选中文本仍只通过每轮的上下文注入进入模型。TUI、headless 等其他 profile 仍只使用 Host 侧的上下文注入。
+
 ## 依赖要求
 
 - DeepSeek Harness `0.4.0-rc.1` 或 `0.4.x` 中的更新版本（由 `engines.dsh: ^0.4.0-rc.1` 声明）。
@@ -74,14 +83,14 @@ This may or may not be related to the current task.
 ```sh
 npm install            # devDependencies（esbuild、typescript、@types/node、vitest、DSH 0.4.0-rc.1 类型包）
 npm run check:types    # 以 DSH 0.4.0-rc.1 类型检查 src/
-npm run build          # 将 src/index.ts 打包为 index.js
-npm run check:build    # 重新构建，并在提交的 index.js 与 src/ 漂移时报错
+npm run build          # 将 src/index.ts 打包为 index.js，并复制 src/client.js -> client.js
+npm run check:build    # 重新构建，并在提交的 index.js/client.js 与 src/ 漂移时报错
 npm test               # 构建、单元测试，以及针对本地假 IDE 桥的实时冒烟测试
 ```
 
 构建会把 `@deepseek-ai/*` 与 `node:*` 保持为外部依赖，因此运行时依赖仍从 DeepSeek Harness 安装中解析，与之前一致。
 
-> `index.js` 是已提交的构建产物：本包直接从 GitHub 以编译后的 JS 形式被消费，因此必须与 `src/` 保持同步。修改 `src/` 后请运行 `npm run build`（或 `npm run check:build`，它会重新构建并在产物漂移时报错）。执行一次 `node install-hooks.mjs` 可启用 pre-commit 检查，CI 亦执行同样的校验。
+> `index.js` 与 `client.js` 是已提交的构建产物：本包直接从 GitHub 以编译后的 JS 形式被消费，因此必须与 `src/` 保持同步。修改 `src/` 后请运行 `npm run build`（或 `npm run check:build`，它会重新构建并在产物漂移时报错）。执行一次 `node install-hooks.mjs` 可启用 pre-commit 检查，CI 亦执行同样的校验。
 
 ## 源码
 
@@ -96,4 +105,6 @@ npm test               # 构建、单元测试，以及针对本地假 IDE 桥�
 - `src/protocol.ts` —— MCP 工具结果解析。
 - `src/bridge.ts` —— 连接生命周期 + 快照维护（`IdeBridge`）。
 - `src/format.ts` —— 快照渲染，置于 `SelectionRenderStrategy` 之后。
+- `src/client.js` —— 注册到 `conversation.input.dock` 的 Web 客户端半边；构建时原样复制为 `client.js`。
 - `tests/ide-context.spec.ts` —— 锁文件发现、渲染与 DSH 0.4 pre-step 集成的单元测试。
+- `tests/client.spec.ts` —— 检查浏览器模块注册了正确的槽位条目与语言词典。

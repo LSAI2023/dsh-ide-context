@@ -12,13 +12,16 @@ import { join } from 'node:path'
 export const name = 'ide-context'
 
 /** Plugin version reported to the IDE bridge; keep in sync with package.json. */
-export const VERSION = '0.2.0'
+export const VERSION = '0.3.0'
 
 /**
  * Durable message source kind for this plugin's readings. Matches the kind
  * DSH's v4 session migration assigns to legacy `{ kind: 'plugin', plugin: 'ide-context' }` records.
  */
 export const SOURCE_KIND = `plugin:${name}` as const
+
+/** Exact, owner-only Fetch route that reports the live IDE snapshot to the Web UI. */
+export const SNAPSHOT_ROUTE = '/api/ide-context/snapshot'
 
 /** The agent registry that owns pre-step processing. */
 export const inject = ['agents']

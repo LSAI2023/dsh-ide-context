@@ -207,6 +207,20 @@ describe('IdeBridge.followWorkspace rebuilding', () => {
     expect(connect.mock.calls.length).toBe(afterFirst)
   })
 
+  it('followWorkspaceIfChanged does not re-select the same cwd', () => {
+    dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
+    lockFile(65291, ['/Users/lsai/workspace/project-a'])
+    bridge = new IdeBridge(dir, 5000, quietLogger)
+    const connect = vi.spyOn(IdeBridge.prototype as never, 'connect' as never).mockImplementation(() => {})
+
+    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
+    const afterFirst = connect.mock.calls.length
+    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
+    bridge.followWorkspaceIfChanged('/Users/lsai/workspace/project-a')
+
+    expect(connect.mock.calls.length).toBe(afterFirst)
+  })
+
   it('latest() is undefined while only ideName is known (no files/selection yet)', () => {
     dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
     lockFile(65291, ['/Users/lsai/workspace/project-a'])
@@ -490,6 +504,7 @@ function capturePreStep(
   const ideStub = stub ?? { latest: () => snap, followWorkspace: () => {} }
   const ctx = {
     get: () => ideStub,
+    inject: () => {},
     on: (event: string, listener: PreStepHandler) => {
       if (event === 'agent/pre-step') handler = listener
       return () => {}
@@ -730,5 +745,96 @@ describe('ide-context injection', () => {
     const texts = injectedTexts(agent)
     expect(texts).toHaveLength(1)
     expect(texts[0]).toContain('- /work/project/src/Main.java')
+  })
+})
+
+type SnapshotRoute = {
+  path: string
+  methods: string[]
+  requestBody: string
+  fetch: (request: Request) => Promise<Response>
+}
+
+function captureSnapshotRoute(snap: IdeSnapshot | undefined) {
+  let route: SnapshotRoute | undefined
+  const followWorkspaceIfChanged = vi.fn()
+  const stub = {
+    latest: () => snap,
+    followWorkspace: vi.fn(),
+    followWorkspaceIfChanged,
+  }
+  const ctx = {
+    get: () => stub,
+    on: () => () => {},
+    inject: (_deps: string[], callback: (scope: unknown) => void) => {
+      callback({
+        effect: (execute: () => unknown) => execute(),
+        connection: {
+          fetch: {
+            register: (registered: SnapshotRoute) => {
+              route = registered
+              return () => Promise.resolve()
+            },
+          },
+        },
+      })
+    },
+    logger: quietLogger,
+  }
+  ideContext.apply(ctx as never, {})
+  if (route === undefined) throw new Error('snapshot route was not registered')
+  return { route, followWorkspaceIfChanged }
+}
+
+describe('Web snapshot route', () => {
+  it('exposes a live, selection-text-free snapshot with 1-based lines and follows the session workspace', async () => {
+    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(snapshot({
+      selection: {
+        filePath: '/work/project/src/Main.java',
+        start: { line: 3, character: 1 },
+        end: { line: 5, character: 9 },
+        text: 'secret selected text',
+      },
+    }))
+
+    expect(route.path).toBe('/api/ide-context/snapshot')
+    expect(route.methods).toEqual(['GET'])
+    expect(route.requestBody).toBe('buffered')
+
+    const response = await route.fetch(new Request(
+      `http://127.0.0.1/api/ide-context/snapshot?cwd=${encodeURIComponent('/work/project')}`,
+    ))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/json')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const body = await response.json()
+    expect(body).toEqual({
+      ideName: 'IntelliJ IDEA',
+      openedFiles: ['/work/project/src/Main.java', '/work/project/pom.xml'],
+      selection: {
+        filePath: '/work/project/src/Main.java',
+        startLine: 4,
+        endLine: 6,
+      },
+    })
+    expect(JSON.stringify(body)).not.toContain('secret selected text')
+    expect(followWorkspaceIfChanged).toHaveBeenCalledWith('/work/project')
+  })
+
+  it('returns an empty payload without following a workspace when no IDE data exists', async () => {
+    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(undefined)
+
+    const response = await route.fetch(new Request('http://127.0.0.1/api/ide-context/snapshot'))
+
+    expect(await response.json()).toEqual({ openedFiles: [] })
+    expect(followWorkspaceIfChanged).not.toHaveBeenCalled()
+  })
+
+  it('ignores an empty cwd query parameter', async () => {
+    const { route, followWorkspaceIfChanged } = captureSnapshotRoute(snapshot())
+
+    await route.fetch(new Request('http://127.0.0.1/api/ide-context/snapshot?cwd='))
+
+    expect(followWorkspaceIfChanged).not.toHaveBeenCalled()
   })
 })

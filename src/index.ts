@@ -28,11 +28,13 @@ import {
   DATA_READY_TIMEOUT_MS,
   DEFAULT_LOCK_DIR,
   name,
+  SNAPSHOT_ROUTE,
   SOURCE_KIND,
 } from './constants.js'
 import { IdeBridge } from './bridge.js'
 import { renderReading, renderState } from './format.js'
-import { validatePositiveInteger, type Config, type IdeSnapshot } from './types.js'
+import { toChatSnapshot, validatePositiveInteger, type Config, type IdeSnapshot } from './types.js'
+import type {} from '@deepseek-ai/dsh-client-connection'
 
 // ---------------------------------------------------------------------------
 // Public API — the package surface is unchanged; implementation moves below.
@@ -167,4 +169,28 @@ export function apply(ctx: Context, config: Config): void {
       ],
     }
   }, { prepend: true })
+
+  // Web-only live snapshot route for the composer dock. The route lives inside
+  // Connection's trusted /api channel: only owner Peers reach exact Fetch
+  // routes, and query parameters arrive on the request URL.
+  ctx.inject(['connection'], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: SNAPSHOT_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const bridge = ctx.get('ideContext')
+        const rawCwd = new URL(request.url).searchParams.get('cwd')
+        const cwd = rawCwd === null || rawCwd === '' ? undefined : rawCwd
+        if (cwd !== undefined && bridge !== undefined) bridge.followWorkspaceIfChanged(cwd)
+        return new Response(JSON.stringify(toChatSnapshot(bridge?.latest())), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        })
+      },
+    }), `${name}: Web snapshot route`)
+  })
 }

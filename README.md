@@ -52,6 +52,15 @@ This may or may not be related to the current task.
 
 The selection block uses Claude Code's editor-selection structure: a 1-based inclusive line range, the selected text, and a fixed "may or may not be related" tail. Opened files are resolved by the IDE whose workspace exactly matches the session's working directory, falling back to the newest lock when none matches.
 
+## Web UI
+
+In Web profiles the bundle also ships a browser half. It renders a compact full-width strip above the composer (`conversation.input.dock`) showing the live IDE state for the current session's workspace:
+
+- the selected file and its 1-based inclusive line range, e.g. `Main.java:15–19`;
+- the opened files — the first three file names plus a `+N` count, with the complete list in the tooltip.
+
+The strip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace or the IDE has reported nothing. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
+
 ## Requirements
 
 - DeepSeek Harness `0.4.0-rc.1` or newer within the `0.4.x` line (declared by `engines.dsh: ^0.4.0-rc.1`).
@@ -74,14 +83,14 @@ This repository is self-contained: the TypeScript source lives in `src/` and bui
 ```sh
 npm install            # devDependencies (esbuild, typescript, @types/node, vitest, DSH 0.4.0-rc.1 type packages)
 npm run check:types    # type-check src/ against DSH 0.4.0-rc.1
-npm run build          # bundle src/index.ts -> index.js
-npm run check:build    # rebuild and fail if the committed index.js drifts from src/
+npm run build          # bundle src/index.ts -> index.js and copy src/client.js -> client.js
+npm run check:build    # rebuild and fail if the committed index.js or client.js drifts from src/
 npm test               # build, unit tests, and the live smoke test against a local fake IDE bridge
 ```
 
 The build keeps `@deepseek-ai/*` and `node:*` external, so the runtime dependencies resolve from the DeepSeek Harness installation exactly as before.
 
-> `index.js` is a committed build artifact: the package is consumed directly from GitHub as compiled JS, so it must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if the artifact drifts). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
+> `index.js` and `client.js` are committed build artifacts: the package is consumed directly from GitHub as compiled JS, so they must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if an artifact drifts). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
 
 ## Source
 
@@ -96,4 +105,6 @@ The implementation is split into focused modules under `src/`:
 - `src/protocol.ts` — MCP tool-result parsing.
 - `src/bridge.ts` — connection lifecycle + snapshot maintenance (`IdeBridge`).
 - `src/format.ts` — snapshot rendering behind a `SelectionRenderStrategy`.
+- `src/client.js` — Web client half registered into `conversation.input.dock`; copied verbatim to `client.js` by the build.
 - `tests/ide-context.spec.ts` — unit tests for lock discovery, rendering and the DSH 0.4 pre-step integration.
+- `tests/client.spec.ts` — checks the browser module registers its slot entry and locale dictionaries.

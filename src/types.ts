@@ -50,6 +50,38 @@ export interface IdeSnapshot {
   selection?: IdeSelection
 }
 
+/** 1-based inclusive selection range shown in the Web input dock. */
+export interface IdeSelectionSummary {
+  filePath: string
+  startLine: number
+  endLine: number
+}
+
+/**
+ * Live IDE snapshot exposed to the owner-only Web snapshot route. Selected text
+ * stays out of this UI payload; the model still receives it in the session log.
+ */
+export interface IdeChatSnapshot {
+  ideName?: string
+  openedFiles: string[]
+  selection?: IdeSelectionSummary
+}
+
+/** Convert the bridge's 0-based selection into the Web UI payload. */
+export function toChatSnapshot(snapshot: IdeSnapshot | undefined): IdeChatSnapshot {
+  if (snapshot === undefined) return { openedFiles: [] }
+  const result: IdeChatSnapshot = { openedFiles: [...snapshot.openedFiles] }
+  if (snapshot.ideName !== undefined) result.ideName = snapshot.ideName
+  if (snapshot.selection !== undefined) {
+    result.selection = {
+      filePath: snapshot.selection.filePath,
+      startLine: snapshot.selection.start.line + 1,
+      endLine: snapshot.selection.end.line + 1,
+    }
+  }
+  return result
+}
+
 /** Parsed contents of one `<port>.lock` file. */
 export interface LockInfo {
   port: number
