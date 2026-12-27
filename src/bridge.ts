@@ -167,10 +167,17 @@ export class IdeBridge {
     const selected = selectLockByWorkspace(candidates, this.cwd)
     const lock = selected?.lock
     const folders = lock?.workspaceFolders ?? []
-    // Short-circuit only when the same lock is already selected AND the
-    // connection is still alive. A same-lock selection with a dropped socket
-    // must reconnect (the socket closed independently of the lock identity).
-    if (lock !== undefined && this.sameSelection(lock.port, folders) && this.ws?.isOpen() === true) return
+    // Re-selecting the SAME IDE must never wipe the snapshot: the socket can
+    // drop independently of the lock identity (idle close, IDE-side restart),
+    // and resetting opened files here made the Web chip flicker empty for one
+    // rescan interval per disconnect. A closed socket on an unchanged lock
+    // only needs an in-place reconnect; the next successful poll refreshes
+    // the retained data. A genuinely different lock still resets everything.
+    if (lock !== undefined && this.sameSelection(lock.port, folders)) {
+      if (this.ws?.isOpen() === true) return
+      this.connect(lock)
+      return
+    }
     this.adoptLock(selected)
   }
 

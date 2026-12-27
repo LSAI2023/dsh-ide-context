@@ -235,6 +235,35 @@ describe('IdeBridge.followWorkspace rebuilding', () => {
     expect(bridge.latest()).toBeUndefined()
   })
 
+  it('reconnects the same lock in place without wiping the snapshot', () => {
+    dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
+    lockFile(65291, ['/Users/lsai/workspace/project-a'])
+    bridge = new IdeBridge(dir, 5000, quietLogger)
+    const connect = vi.spyOn(IdeBridge.prototype as never, 'connect' as never).mockImplementation(() => {})
+
+    bridge.followWorkspace('/Users/lsai/workspace/project-a')
+    // Snapshot as it looks after a successful IDE poll.
+    const internal = bridge as unknown as {
+      snapshot: { openedFiles: string[] }
+      ws?: { isOpen: () => boolean; close: () => void }
+    }
+    internal.snapshot.openedFiles = ['/Users/lsai/workspace/project-a/src/Main.tsx']
+
+    // The socket dropped, but the lock selection is unchanged: the 2s rescan
+    // must reconnect in place instead of wiping opened files.
+    internal.ws = { isOpen: () => false, close: () => {} }
+    const afterFirst = connect.mock.calls.length
+    bridge.followWorkspace('/Users/lsai/workspace/project-a')
+
+    expect(internal.snapshot.openedFiles).toHaveLength(1)
+    expect(connect.mock.calls.length).toBe(afterFirst + 1)
+
+    // A genuinely different lock still resets the snapshot.
+    lockFile(65292, ['/Users/lsai/workspace/project-b'], 1000)
+    bridge.followWorkspace('/Users/lsai/workspace/project-b')
+    expect(internal.snapshot.openedFiles).toHaveLength(0)
+  })
+
   it('awaitLatest() resolves undefined when no substantive data arrives before the timeout', async () => {
     dir = mkdtempSync(join(tmpdir(), 'ide-context-'))
     lockFile(65291, ['/Users/lsai/workspace/project-a'])

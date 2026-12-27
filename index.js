@@ -572,7 +572,11 @@ var IdeBridge = class {
     const selected = selectLockByWorkspace(candidates, this.cwd);
     const lock = selected?.lock;
     const folders = lock?.workspaceFolders ?? [];
-    if (lock !== void 0 && this.sameSelection(lock.port, folders) && this.ws?.isOpen() === true) return;
+    if (lock !== void 0 && this.sameSelection(lock.port, folders)) {
+      if (this.ws?.isOpen() === true) return;
+      this.connect(lock);
+      return;
+    }
     this.adoptLock(selected);
   }
   sameSelection(port, folders) {

@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-ide-context",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "DeepSeek Harness bundle: inject the user's IDE context (open editors + current selection) into each turn, via the Claude Code IDE WebSocket bridge (IntelliJ IDEA & VS Code).",
   "type": "module",
   "main": "index.js",
