@@ -18,15 +18,29 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  createUserMessage,
+  type ContextFormed,
+  type MessageSource,
+} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import {
   DATA_READY_TIMEOUT_MS,
   DEFAULT_LOCK_DIR,
   name,
+  SNAPSHOT_ROUTE,
+  SOURCE_KIND,
 } from './constants.js'
 import { IdeBridge } from './bridge.js'
 import { renderReading, renderState } from './format.js'
-import { validatePositiveInteger, type Config, type IdeSnapshot } from './types.js'
+import {
+  toChatSnapshot,
+  validatePositiveInteger,
+  type Config,
+  type IdeChatSnapshot,
+  type IdeSnapshot,
+} from './types.js'
+import type {} from '@deepseek-ai/dsh-client-connection'
 
 // ---------------------------------------------------------------------------
 // Public API — the package surface is unchanged; implementation moves below.
@@ -58,23 +72,44 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    'plugin:ide-context': { kind: 'plugin:ide-context' } & ContextFormed
+  }
+}
+
+/**
+ * Whether a durable user message is one of this plugin's readings.
+ *
+ * `plugin:ide-context` is also what DSH's v4 session migration assigns to the
+ * legacy `{ kind: 'plugin', plugin: 'ide-context' }` records written by 0.1.x.
+ * The legacy shape is still recognized read-only for sessions that were not
+ * migrated; new readings always use {@link SOURCE_KIND}.
+ */
+function isOwnInjection(source: MessageSource): boolean {
+  const record = source as { kind: string; plugin?: unknown }
+  return record.kind === SOURCE_KIND
+    || (record.kind === 'plugin' && record.plugin === name)
+}
+
 /**
  * The stable state block of this plugin's latest durable injection, or
  * `undefined` when the session has none. Scans raw durable events so the
  * schedule survives compaction and resumed processes without process-local
  * cache state.
  */
-function latestInjectedState(agent: Agent): { state: string; time: number } | undefined {
-  for (const event of [...agent.session.events].reverse()) {
-    if (event.type === 'user/message'
-      && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === name) {
-      const [block] = event.data.content
-      if (block?.type !== 'text') return undefined
-      const newline = block.text.indexOf('\n')
-      const state = newline === -1 ? '' : block.text.slice(newline + 1)
-      return { state, time: event.time }
-    }
+async function latestInjectedState(agent: Agent): Promise<{ state: string; time: number } | undefined> {
+  const events = await agent.session.readEvents()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined
+      || event.type !== 'user/message'
+      || !isOwnInjection(event.data.source)) continue
+    const [block] = event.data.content
+    if (block?.type !== 'text') return undefined
+    const newline = block.text.indexOf('\n')
+    const state = newline === -1 ? '' : block.text.slice(newline + 1)
+    return { state, time: event.time }
   }
   return undefined
 }
@@ -118,26 +153,67 @@ export function apply(ctx: Context, config: Config): void {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     bridge.followWorkspace(agent.session.header.cwd)
-    const previous = latestInjectedState(agent)
+    let previous: { state: string; time: number } | undefined
+    try {
+      previous = await latestInjectedState(agent)
+    } catch (error) {
+      // A storage failure must not fail the turn: treat it as "no known
+      // previous injection" so the snapshot may simply be injected again.
+      ctx.logger.warn(`ide-context: cannot read session history: ${error instanceof Error ? error.message : String(error)}`)
+      previous = undefined
+    }
+    if (signal.aborted) return decision
     if (refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== undefined) {
       const now = Date.now()
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision
     }
     const snapshot = await readSnapshot(bridge, DATA_READY_TIMEOUT_MS)
-    if (snapshot === undefined) return decision
+    if (signal.aborted || snapshot === undefined) return decision
     const state = renderState(snapshot)
     if (state.length === 0) return decision
     if (previous !== undefined && previous.state === state) return decision
     const text = renderReading(snapshot, turn)
     return {
-      kind: 'enter',
+      ...decision,
       messages: [
         createUserMessage({
           content: [{ type: 'text', text }],
-          source: { kind: 'plugin', plugin: name, form: 'snapshot', sections: [{ name, text }] },
+          source: { kind: SOURCE_KIND, form: 'snapshot', sections: [{ name, text }] },
         }),
         ...decision.messages,
       ],
     }
   }, { prepend: true })
+
+  // Web-only live snapshot route for the composer dock. The route lives inside
+  // Connection's trusted /api channel: only owner Peers reach exact Fetch
+  // routes, and query parameters arrive on the request URL.
+  ctx.inject(['connection'], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: SNAPSHOT_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        // Read-only by design: the bridge follows only the workspace of the
+        // session that most recently ran a turn (via the pre-step listener).
+        // Answering a poll for a different workspace with an empty payload
+        // keeps parallel Web tabs or TUI sessions from fighting over the
+        // shared IDE connection instead of re-adopting the lock per poll.
+        const rawCwd = new URL(request.url).searchParams.get('cwd')
+        const bridge = ctx.get('ideContext')
+        let payload: IdeChatSnapshot = { openedFiles: [] }
+        if (bridge !== undefined && rawCwd !== null && rawCwd !== '') {
+          const snapshot = bridge.latest()
+          if (snapshot !== undefined && bridge.matchesWorkspace(rawCwd)) payload = toChatSnapshot(snapshot)
+        }
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        })
+      },
+    }), `${name}: Web snapshot route`)
+  })
 }

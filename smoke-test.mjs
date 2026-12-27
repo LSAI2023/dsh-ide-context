@@ -5,12 +5,18 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import * as ide from './index.js'
 
 const PORT = 23333
 const TOKEN = 'fake-token-123'
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+// Build real absolute paths so the fixture also passes the workspace filter on Windows.
+const WORKSPACE = resolve('/Users/lsai/work/proj')
+const MAIN_JAVA = join(WORKSPACE, 'src', 'Main.java')
+const POM_XML = join(WORKSPACE, 'pom.xml')
+const AFTER_RECONNECT = join(WORKSPACE, 'src', 'after-reconnect.ts')
 
 const log = (...args) => console.log('[test]', ...args)
 let passed = 0
@@ -81,8 +87,8 @@ let toolsList = [
   { name: 'getLatestSelection', description: 'selection' },
 ]
 let openedTabs = [
-  { uri: 'file:///Users/lsai/work/proj/src/Main.java', isActive: true },
-  { fileName: '/Users/lsai/work/proj/pom.xml', isActive: false },
+  { uri: pathToFileURL(MAIN_JAVA).href, isActive: true },
+  { fileName: POM_XML, isActive: false },
 ]
 function handleJson(client, raw) {
   let msg
@@ -93,7 +99,7 @@ function handleJson(client, raw) {
     setTimeout(() => {
       sendText(client, JSON.stringify({
         jsonrpc: '2.0', method: 'selection_changed',
-        params: { filePath: '/Users/lsai/work/proj/src/Main.java', selection: { start: { line: 3, character: 1 }, end: { line: 5, character: 9 } }, text: 'int x = 1;\nint y = 2;' },
+        params: { filePath: MAIN_JAVA, selection: { start: { line: 3, character: 1 }, end: { line: 5, character: 9 } }, text: 'int x = 1;\nint y = 2;' },
       }))
     }, 50)
     return
@@ -107,7 +113,7 @@ function handleJson(client, raw) {
     if (name === 'getOpenEditors') {
       sendText(client, JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ tabs: openedTabs }) }] } }))
     } else if (name === 'getLatestSelection') {
-      sendText(client, JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ filePath: '/Users/lsai/work/proj/src/Main.java', selection: { start: { line: 3, character: 1 }, end: { line: 5, character: 9 } }, text: 'picked' }) }] } }))
+      sendText(client, JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ filePath: MAIN_JAVA, selection: { start: { line: 3, character: 1 }, end: { line: 5, character: 9 } }, text: 'picked' }) }] } }))
     } else {
       sendText(client, JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [] } }))
     }
@@ -144,7 +150,7 @@ log(`fake IDE bridge listening on ws://127.0.0.1:${PORT}`)
 
 const lockDir = mkdtempSync(join(tmpdir(), 'ide-smoke-'))
 writeFileSync(join(lockDir, `${PORT}.lock`), JSON.stringify({
-  pid: 99999, workspaceFolders: ['/Users/lsai/work/proj'], ideName: 'Visual Studio Code', authToken: TOKEN,
+  pid: 99999, workspaceFolders: [WORKSPACE], ideName: 'Visual Studio Code', authToken: TOKEN,
 }))
 
 let bridge
@@ -156,17 +162,17 @@ try {
   // 2. full bridge: lock discovery -> handshake -> tools/list -> poll
   bridge = new ide.IdeBridge(lockDir, 200, logger)
   bridge.start()
-  bridge.followWorkspace('/Users/lsai/work/proj')
+  bridge.followWorkspace(WORKSPACE)
   await waitFor(() => bridge.latest()?.openedFiles.length === 2, 'opened files via getOpenEditors')
   const snap = bridge.latest()
   ok(snap.ideName === 'Visual Studio Code', 'ideName from lock')
-  ok(snap.openedFiles.includes('/Users/lsai/work/proj/src/Main.java'), 'uri decoded to path')
-  ok(snap.openedFiles.includes('/Users/lsai/work/proj/pom.xml'), 'fileName used')
+  ok(snap.openedFiles.includes(MAIN_JAVA), 'uri decoded to path')
+  ok(snap.openedFiles.includes(POM_XML), 'fileName used')
 
   // 3. push-based selection_changed
   await waitFor(() => bridge.latest()?.selection !== undefined, 'selection_changed notification')
   const sel = bridge.latest().selection
-  ok(sel.filePath === '/Users/lsai/work/proj/src/Main.java' && sel.start.line === 3 && sel.end.line === 5, 'selection applied')
+  ok(sel.filePath === MAIN_JAVA && sel.start.line === 3 && sel.end.line === 5, 'selection applied')
 
   // 4. rendered output contains the Claude Code format
   const state = ide.renderState(snap)
@@ -179,17 +185,17 @@ try {
   clients.clear()
   await sleep(100)
   // mutate tabs so we can observe a fresh poll after reconnect
-  openedTabs = [{ fileName: '/Users/lsai/work/proj/after-reconnect.ts' }]
-  await waitFor(() => bridge.latest()?.openedFiles.includes('/Users/lsai/work/proj/after-reconnect.ts'), 'reconnect + repoll', 8000)
+  openedTabs = [{ fileName: AFTER_RECONNECT }]
+  await waitFor(() => bridge.latest()?.openedFiles.includes(AFTER_RECONNECT), 'reconnect + repoll', 8000)
   ok(true, `reconnected and repolled after ${Date.now() - before}ms`)
   ok(bridge.latest().openedFiles.length === 1, 'opened files updated after reconnect')
 
   // 6. workspace-mismatch fallback: a second, newer lock in another folder
   const otherPort = PORT + 1
   writeFileSync(join(lockDir, `${otherPort}.lock`), JSON.stringify({
-    pid: 1, workspaceFolders: ['/other/proj'], ideName: 'IntelliJ IDEA', authToken: 'tok2',
+    pid: 1, workspaceFolders: [resolve('/other/proj')], ideName: 'IntelliJ IDEA', authToken: 'tok2',
   }))
-  bridge.followWorkspace('/Users/lsai/work/proj')
+  bridge.followWorkspace(WORKSPACE)
   await sleep(150)
   const after = bridge.latest()
   ok(after.ideName === 'Visual Studio Code', 'workspace match keeps VS Code lock despite newer IntelliJ lock')

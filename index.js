@@ -1,10 +1,26 @@
 // src/index.ts
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import {
+  createUserMessage
+} from "@deepseek-ai/dsh-llm";
 
 // src/constants.ts
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var name = "ide-context";
+function readManifestVersion() {
+  for (const relative of ["./package.json", "../package.json"]) {
+    try {
+      const manifest = JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
+      if (typeof manifest.version === "string") return manifest.version;
+    } catch {
+    }
+  }
+  return "0.0.0";
+}
+var VERSION = readManifestVersion();
+var SOURCE_KIND = `plugin:${name}`;
+var SNAPSHOT_ROUTE = "/api/ide-context/snapshot";
 var inject = ["agents"];
 var DEFAULT_LOCK_DIR = join(homedir(), ".claude", "ide");
 var LOCK_SCAN_INTERVAL_MS = 2e3;
@@ -17,11 +33,11 @@ var OPENED_FILES_TOOLS = ["get_all_opened_file_paths", "getOpenEditors"];
 var SELECTION_TOOLS = ["getCurrentSelection", "getLatestSelection"];
 
 // src/lock.ts
-import { readdirSync, readFileSync as readFileSync2, statSync } from "node:fs";
+import { readdirSync, readFileSync as readFileSync3, statSync } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/platform.ts
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 function detectPlatform() {
@@ -29,7 +45,7 @@ function detectPlatform() {
   if (process.platform === "win32") return "windows";
   if (process.platform === "linux") {
     try {
-      const proc = readFileSync("/proc/version", "utf8").toLowerCase();
+      const proc = readFileSync2("/proc/version", "utf8").toLowerCase();
       if (proc.includes("microsoft") || proc.includes("wsl")) return "wsl";
     } catch {
     }
@@ -88,6 +104,7 @@ var win32Behavior = {
     }
   },
   isDiskPath(path) {
+    if (/^[a-zA-Z]:/.test(path)) return true;
     if (!SCHEME_RE.test(path)) return true;
     if (path.toLowerCase().startsWith("file://")) return true;
     return false;
@@ -146,7 +163,7 @@ function scanLocks(lockDir, logger) {
     if (!Number.isInteger(port) || port <= 0) continue;
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync2(path, "utf8"));
+      parsed = JSON.parse(readFileSync3(path, "utf8"));
     } catch (error) {
       logger.warn(`ide-context: unreadable lock file ${path}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
@@ -285,6 +302,22 @@ var Config = z.object({
   pollIntervalMs: z.number(),
   lockDir: z.string()
 });
+function hasUsableSelection(selection) {
+  return !(selection.start.line === 0 && selection.start.character === 0 && selection.end.line === 0 && selection.end.character === 0 && selection.text.length === 0);
+}
+function toChatSnapshot(snapshot) {
+  if (snapshot === void 0) return { openedFiles: [] };
+  const result = { openedFiles: [...snapshot.openedFiles] };
+  if (snapshot.ideName !== void 0) result.ideName = snapshot.ideName;
+  if (snapshot.selection !== void 0 && hasUsableSelection(snapshot.selection)) {
+    result.selection = {
+      filePath: snapshot.selection.filePath,
+      startLine: snapshot.selection.start.line + 1,
+      endLine: snapshot.selection.end.line + 1
+    };
+  }
+  return result;
+}
 function validatePositiveInteger(value, field) {
   if (value !== void 0 && (!Number.isSafeInteger(value) || value < 0)) {
     throw new TypeError(`ide-context: ${field} must be a non-negative safe integer, got ${String(value)}`);
@@ -523,13 +556,27 @@ var IdeBridge = class {
     this.cwd = cwd;
     this.reselect();
   }
+  /**
+   * Whether `cwd` is inside the workspace this bridge currently follows. The
+   * Web snapshot route is read-only and uses this to answer only the session
+   * whose workspace the bridge is actually following; everything else gets an
+   * empty payload instead of re-adopting the lock (which would reset the
+   * snapshot and reconnect the socket mid-turn).
+   */
+  matchesWorkspace(cwd) {
+    return this.isInWorkspace(cwd);
+  }
   reselect() {
     if (this.disposed) return;
     const candidates = scanLocks(this.lockDir, this.logger) ?? [];
     const selected = selectLockByWorkspace(candidates, this.cwd);
     const lock = selected?.lock;
     const folders = lock?.workspaceFolders ?? [];
-    if (lock !== void 0 && this.sameSelection(lock.port, folders) && this.ws?.isOpen() === true) return;
+    if (lock !== void 0 && this.sameSelection(lock.port, folders)) {
+      if (this.ws?.isOpen() === true) return;
+      this.connect(lock);
+      return;
+    }
     this.adoptLock(selected);
   }
   sameSelection(port, folders) {
@@ -592,7 +639,7 @@ var IdeBridge = class {
       void this.rpc("initialize", {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "@deepseek-ai/dsh-ide-context", version: "0.1.0" }
+        clientInfo: { name: "@deepseek-ai/dsh-ide-context", version: VERSION }
       }).then((result) => {
         if (result !== void 0 && typeof result === "object" && result.error === void 0) {
           this.ws?.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
@@ -732,9 +779,7 @@ var IdeBridge = class {
 // src/format.ts
 var claudeSelectionStrategy = {
   render(selection) {
-    if (selection.start.line === 0 && selection.start.character === 0 && selection.end.line === 0 && selection.end.character === 0 && selection.text.length === 0) {
-      return void 0;
-    }
+    if (!hasUsableSelection(selection)) return void 0;
     const startLine = selection.start.line + 1;
     const endLine = selection.end.line + 1;
     const linesLabel = startLine === endLine ? `line ${startLine}` : `lines ${startLine} to ${endLine}`;
@@ -765,15 +810,20 @@ ${renderState(snapshot, strategy)}`;
 }
 
 // src/index.ts
-function latestInjectedState(agent) {
-  for (const event of [...agent.session.events].reverse()) {
-    if (event.type === "user/message" && event.data.source.kind === "plugin" && event.data.source.plugin === name) {
-      const [block] = event.data.content;
-      if (block?.type !== "text") return void 0;
-      const newline = block.text.indexOf("\n");
-      const state = newline === -1 ? "" : block.text.slice(newline + 1);
-      return { state, time: event.time };
-    }
+function isOwnInjection(source) {
+  const record = source;
+  return record.kind === SOURCE_KIND || record.kind === "plugin" && record.plugin === name;
+}
+async function latestInjectedState(agent) {
+  const events = await agent.session.readEvents();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event === void 0 || event.type !== "user/message" || !isOwnInjection(event.data.source)) continue;
+    const [block] = event.data.content;
+    if (block?.type !== "text") return void 0;
+    const newline = block.text.indexOf("\n");
+    const state = newline === -1 ? "" : block.text.slice(newline + 1);
+    return { state, time: event.time };
   }
   return void 0;
 }
@@ -801,28 +851,58 @@ function apply(ctx, config) {
     const decision = await next();
     if (decision.kind === "reject" || signal.aborted || step !== 1) return decision;
     bridge.followWorkspace(agent.session.header.cwd);
-    const previous = latestInjectedState(agent);
+    let previous;
+    try {
+      previous = await latestInjectedState(agent);
+    } catch (error) {
+      ctx.logger.warn(`ide-context: cannot read session history: ${error instanceof Error ? error.message : String(error)}`);
+      previous = void 0;
+    }
+    if (signal.aborted) return decision;
     if (refreshIntervalMs !== void 0 && refreshIntervalMs > 0 && previous !== void 0) {
       const now = Date.now();
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision;
     }
     const snapshot = await readSnapshot(bridge, DATA_READY_TIMEOUT_MS);
-    if (snapshot === void 0) return decision;
+    if (signal.aborted || snapshot === void 0) return decision;
     const state = renderState(snapshot);
     if (state.length === 0) return decision;
     if (previous !== void 0 && previous.state === state) return decision;
     const text = renderReading(snapshot, turn);
     return {
-      kind: "enter",
+      ...decision,
       messages: [
         createUserMessage({
           content: [{ type: "text", text }],
-          source: { kind: "plugin", plugin: name, form: "snapshot", sections: [{ name, text }] }
+          source: { kind: SOURCE_KIND, form: "snapshot", sections: [{ name, text }] }
         }),
         ...decision.messages
       ]
     };
   }, { prepend: true });
+  ctx.inject(["connection"], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: SNAPSHOT_ROUTE,
+      methods: ["GET"],
+      requestBody: "buffered",
+      fetch: async (request) => {
+        const rawCwd = new URL(request.url).searchParams.get("cwd");
+        const bridge2 = ctx.get("ideContext");
+        let payload = { openedFiles: [] };
+        if (bridge2 !== void 0 && rawCwd !== null && rawCwd !== "") {
+          const snapshot = bridge2.latest();
+          if (snapshot !== void 0 && bridge2.matchesWorkspace(rawCwd)) payload = toChatSnapshot(snapshot);
+        }
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store"
+          }
+        });
+      }
+    }), `${name}: Web snapshot route`);
+  });
 }
 export {
   Config,

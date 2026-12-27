@@ -17,6 +17,7 @@ import {
   OPENED_FILES_TOOLS,
   PROTOCOL_VERSION,
   SELECTION_TOOLS,
+  VERSION,
 } from './constants.js'
 import {
   filterFilesUnderRoots,
@@ -149,16 +150,34 @@ export class IdeBridge {
     this.reselect()
   }
 
+  /**
+   * Whether `cwd` is inside the workspace this bridge currently follows. The
+   * Web snapshot route is read-only and uses this to answer only the session
+   * whose workspace the bridge is actually following; everything else gets an
+   * empty payload instead of re-adopting the lock (which would reset the
+   * snapshot and reconnect the socket mid-turn).
+   */
+  matchesWorkspace(cwd: string): boolean {
+    return this.isInWorkspace(cwd)
+  }
+
   private reselect(): void {
     if (this.disposed) return
     const candidates = scanLocks(this.lockDir, this.logger) ?? []
     const selected = selectLockByWorkspace(candidates, this.cwd)
     const lock = selected?.lock
     const folders = lock?.workspaceFolders ?? []
-    // Short-circuit only when the same lock is already selected AND the
-    // connection is still alive. A same-lock selection with a dropped socket
-    // must reconnect (the socket closed independently of the lock identity).
-    if (lock !== undefined && this.sameSelection(lock.port, folders) && this.ws?.isOpen() === true) return
+    // Re-selecting the SAME IDE must never wipe the snapshot: the socket can
+    // drop independently of the lock identity (idle close, IDE-side restart),
+    // and resetting opened files here made the Web chip flicker empty for one
+    // rescan interval per disconnect. A closed socket on an unchanged lock
+    // only needs an in-place reconnect; the next successful poll refreshes
+    // the retained data. A genuinely different lock still resets everything.
+    if (lock !== undefined && this.sameSelection(lock.port, folders)) {
+      if (this.ws?.isOpen() === true) return
+      this.connect(lock)
+      return
+    }
     this.adoptLock(selected)
   }
 
@@ -225,7 +244,7 @@ export class IdeBridge {
       void this.rpc('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: '@deepseek-ai/dsh-ide-context', version: '0.1.0' },
+        clientInfo: { name: '@deepseek-ai/dsh-ide-context', version: VERSION },
       }).then((result) => {
         if (result !== undefined && typeof result === 'object'
           && (result as { error?: unknown }).error === undefined) {

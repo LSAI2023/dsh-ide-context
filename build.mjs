@@ -4,6 +4,7 @@
 //
 // Usage: node build.mjs
 import { build } from 'esbuild'
+import { copyFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -20,16 +21,8 @@ await build({
   sourcemap: false,
 })
 
-// Rebuild the invariant companion too (published as ./invariant).
-await build({
-  entryPoints: [resolve(here, 'src/invariant.ts')],
-  outfile: resolve(here, 'invariant.js'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'es2024',
-  external: ['@deepseek-ai/*', 'node:*'],
-  sourcemap: false,
-})
+// The browser half ships as the loader-factory format verbatim; keep the
+// committed root artifact in sync with its source in src/.
+copyFileSync(resolve(here, 'src/client.js'), resolve(here, 'client.js'))
 
-console.log('built index.js and invariant.js')
+console.log('built index.js and client.js')

@@ -52,8 +52,19 @@ This may or may not be related to the current task.
 
 The selection block uses Claude Code's editor-selection structure: a 1-based inclusive line range, the selected text, and a fixed "may or may not be related" tail. Opened files are resolved by the IDE whose workspace exactly matches the session's working directory, falling back to the newest lock when none matches.
 
+## Web UI
+
+In Web profiles the bundle also ships a browser half. It renders a compact chip in the composer tool row on the left (`conversation.input.left`) showing the live IDE state for the current session's workspace:
+
+- when text is selected: the selected file and its 1-based inclusive line range, e.g. `Main.java:15–19`, plus the number of opened files (for example `4 files`);
+- otherwise: the first opened file and a `+N` count for additional opened files;
+- the complete opened-file list and full paths are available in the tooltip.
+
+The chip polls an owner-only Host route (`/api/ide-context/snapshot`) once a second and hides itself when the session has no workspace, the IDE has reported nothing, or the shared bridge is following a different workspace. The route is read-only: the bridge follows only the workspace of the session that most recently ran a turn, so parallel sessions from other projects (extra browser tabs, simultaneous TUI use) never fight over one IDE connection. Only file paths and line numbers are sent to the browser; the selected text is never in this UI payload and remains model-visible only through the per-turn context message. Other profiles (TUI, headless) keep using only the Host-side injection.
+
 ## Requirements
 
+- DeepSeek Harness `0.4.0-rc.1` or newer within the `0.4.x` line (declared by `engines.dsh: ^0.4.0-rc.1`).
 - A running Claude Code IDE session that has written a valid `~/.claude/ide/<port>.lock` file.
 - The sandbox must permit reading `~/.claude/ide`; when it does not, the plugin logs a warning and injects nothing.
 
@@ -64,20 +75,23 @@ The selection block uses Claude Code's editor-selection structure: a 1-based inc
 - **IntelliJ selection is push-based** — a selection made before the plugin connected is not backfilled; VS Code additionally supports polling.
 - **Platforms** — native macOS and native Windows are supported (`~/.claude/ide` resolves to `C:\Users\<user>\.claude\ide` on Windows; drive letters compare case-insensitively). WSL (Linux host + Windows IDE) path/host conversion is not implemented yet.
 - The runtime peer dependency `@deepseek-ai/dsh-llm` and dependency `@deepseek-ai/schemastery` resolve from the DeepSeek Harness installation.
+- **Upgrading from 0.1.x** — readings are stored with the producer-owned source kind `plugin:ide-context`. DSH's v4 session migration assigns the same kind to the legacy `plugin` sources, so existing sessions keep their injection history and do not inject twice after the upgrade.
 
 ## Development
 
-This repository is self-contained: the TypeScript source lives in `src/` and builds to the published `index.js` (and `invariant.js`) with esbuild.
+This repository is self-contained: the TypeScript source lives in `src/` and builds to the published `index.js` with esbuild.
 
 ```sh
-npm install         # devDependencies (esbuild, typescript, @types/node)
-npm run build       # bundle src/index.ts and src/invariant.ts -> index.js / invariant.js
-npm test            # live MCP-over-WebSocket smoke test against a local fake IDE bridge
+npm install            # devDependencies (esbuild, typescript, @types/node, vitest, DSH 0.4.0-rc.1 type packages)
+npm run check:types    # type-check src/ against DSH 0.4.0-rc.1
+npm run build          # bundle src/index.ts -> index.js and copy src/client.js -> client.js
+npm run check:build    # rebuild and fail if the committed index.js or client.js drifts from src/
+npm test               # build, unit tests, and the live smoke test against a local fake IDE bridge
 ```
 
 The build keeps `@deepseek-ai/*` and `node:*` external, so the runtime dependencies resolve from the DeepSeek Harness installation exactly as before.
 
-> `index.js` and `invariant.js` are committed build artifacts: the package is consumed directly from GitHub as compiled JS, so they must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if the artifacts drift). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
+> `index.js` and `client.js` are committed build artifacts: the package is consumed directly from GitHub as compiled JS, so they must stay in sync with `src/`. After editing `src/`, run `npm run build` (or `npm run check:build` to rebuild and fail if an artifact drifts). A one-time `node install-hooks.mjs` enables a pre-commit check, and CI enforces the same guard.
 
 ## Source
 
@@ -92,5 +106,6 @@ The implementation is split into focused modules under `src/`:
 - `src/protocol.ts` — MCP tool-result parsing.
 - `src/bridge.ts` — connection lifecycle + snapshot maintenance (`IdeBridge`).
 - `src/format.ts` — snapshot rendering behind a `SelectionRenderStrategy`.
-- `src/invariant.ts` — the package-owned invariant companion (registered as `@deepseek-ai/dsh-ide-context/invariant`).
-- `tests/ide-context.spec.ts` — unit tests ported from the DeepSeek Harness repository's `packages/context/ide-context/`.
+- `src/client.js` — Web client half registered into `conversation.input.left`; copied verbatim to `client.js` by the build.
+- `tests/ide-context.spec.ts` — unit tests for lock discovery, rendering and the DSH 0.4 pre-step integration.
+- `tests/client.spec.ts` — checks the browser module registers its slot entry and locale dictionaries.
